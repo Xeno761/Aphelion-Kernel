@@ -35,6 +35,31 @@ make -j$(nproc) ARCH=arm64 LLVM=1 O=/root/Aphelion-Kernel-out CC="ccache clang" 
 - **Kbuild `.o` Preservation:** Intermediate `.o` and `.cmd` object files are permanently preserved in `/root/Aphelion-Kernel-out`. For minor code changes or defconfig tweaks, incremental builds complete in **5 to 15 seconds**.
 - **ccache:** Secondary cache layer configured at 40 GB (`~/.ccache`) with compression and neutralized timestamps.
 
+## 3.5 GitHub Actions Remote Build
+
+For slow local devices, the repository includes
+`.github/workflows/build.yml` for standard GitHub-hosted Ubuntu runners.
+
+- Trigger manually from **Actions -> Aphelion Kernel Build -> Run workflow**,
+  selecting the branch containing the workflow. Optionally provide a separate
+  branch/tag/commit in `ref` and choose whether to build in-tree modules.
+- The workflow downloads the pinned AOSP Clang 17 toolchain
+  (`clang-r487747c`, AOSP prebuilt commit
+  `425c8149f17c8d9914bf690b4d5abe45a13fb993`), verifies its integrity, restores
+  toolchain/ccache caches, applies `aphelion_defconfig` with `olddefconfig`,
+  builds `Image` (and modules when requested), and uploads:
+  - `aphelion-build-logs` (always, including failed builds)
+  - `aphelion-kernel` (`Image`, `System.map`, symvers, `kernel.config`, config
+    files, build metadata, `SHA256SUMS`)
+  - `aphelion-modules` (`modules.tar.gz`, when built)
+- `build-info.txt` records the exact commit, compiler/linker versions, build
+  duration, cache statistics and runner resource/disk reports.
+- The workflow has read-only repository permissions and requires no secrets;
+  runs and artifacts are publicly visible on a public repository.
+- No DTB/DTBO artifact is produced (no MT6897 board DTS in this tree; the
+  device uses stock DTBO/vendor_boot), and no installation ZIP is produced
+  (existing packaging is `boot.img` repacking with `magiskboot` + `avbtool`).
+
 ## 4. Standalone Touch Fix & Vendor Boot Repacking
 
 If you encounter touch unresponsiveness or touchscreen driver initialization failure, the Novatek NT36532 touch fix can be compiled and baked directly into `vendor_boot.img`:
