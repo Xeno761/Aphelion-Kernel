@@ -51,9 +51,9 @@ The kernel tree is aligned directly with Google's official Android Common Kernel
 
 ### 3. Kernel Security & Exploit Mitigation
 - **16-Way SLAB Heap Randomization (`CONFIG_RANDOM_KMALLOC_CACHES=y`):** Backported from Linux 6.6. Replaces predictable kmalloc caches with 16 cryptographically randomized sub-caches per size class, mathematically defeating Use-After-Free (UAF) and heap-spraying exploits without breaking vendor module KMI.
-- **ReSukiSU / BakaSU:** Embedded with SUSFS inline hooks (`sus_path`, `sus_mount`, `sus_kstat`, `sus_map`).
-- **Multi-Manager Certificate Recognition:** Native support for Official KernelSU, ReSukiSU/BakaSU, MKSU, RKSU, SukiSU-Ultra, KoWSU, KernelSU-Next, and Wild KSU.
-- **Dynamic Manager UAPI Auto-Negotiation:** Built-in runtime sniffer dynamically detects the manager's UAPI requirements directly from `libkernelsu.so`, seamlessly supporting KernelSU-Next v3.4.0 (UAPI 4), KernelSU-Next v3.4.2 (UAPI 5), and FinaSU / BakaSU / future releases (UAPI 6/7) without warnings or disabled tabs.
+- **BakaSU / ReSukiSU (`v4.2.0-rc3`):** Embedded with **SUSFS v2.4.0** inline hooks (`sus_path`, `sus_mount`, `sus_kstat`, `sus_map`, `open_redirect`, `PRIORITY_UID_FILTER`), modular `selinux_hide`, and **NoMount v2.3.1** (`CONFIG_NOMOUNT=y`) path redirection.
+- **Multi-Manager Certificate Recognition:** Native support for BakaSU/ReSukiSU, Official KernelSU, KernelSU-Next (official + alt/debug key), FinaSU (plus `finasu_dynamic_manager`), SukiSU-Ultra, MilkSU, Wild KSU, and generic dynamic manager.
+- **Dynamic Manager UAPI Auto-Negotiation (UAPI 3–7):** Built-in runtime sniffer detects manager UAPI requirements from `libkernelsu.so` and negotiates cleanly across Official KernelSU (UAPI 4), KernelSU-Next v3.4.0 / v3.4.2 (UAPI 4–5), and BakaSU / FinaSU (UAPI 6–7, including `GET_UID_POLICY_SNAPSHOT`, `GET_UID_POLICY_EVENT_FD`, `CHECK_FASTBOOTD`, and hook readiness flags).
 - **Baseband Guard (BBG):** LSM module providing protection against unauthorized userspace access to sensitive modem, NVRAM, and radio partitions.
 
 ### 4. PC Gaming & Windows Emulation (NTSYNC)

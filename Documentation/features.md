@@ -6,18 +6,19 @@ A comprehensive catalog of modifications, security hardening, container prerequi
 
 ## 1. Root Solution & Tamper Resistance
 
-### ReSukiSU / BakaSU v4.2.0-rc1
-- **Engine:** Integrated `v35134` (UAPI 4) with multi-manager certificate recognition.
-- **SUSFS v2.3.0 Integration:** Built-in kernel-level inline hooks for hiding mount namespaces, process paths, open redirects, and kernel status (`sus_mount`, `sus_path`, `sus_kstat`, `sus_map`).
-- **Multi-Manager Support:** Recognizes certificates for:
-  - Official KernelSU
-  - ReSukiSU / BakaSU
-  - Magic-KSU / MKSU
-  - RKSU
-  - SukiSU-Ultra
-  - KoWSU
-  - KernelSU-Next `v3.4.0` (pinned hash: `79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7`)
-  - Wild KSU `v3.1.2` (pinned hash: `52d52c546f75448464566da175d72b2c147bc5cb55a10886941da2a20ca2efac`)
+### BakaSU / ReSukiSU (`v4.2.0-rc3`) & FinaSU Integration
+- **Engine:** Integrated `KernelSU` (`BakaSU` `aphelion-main`) with dynamic UAPI 3–7 negotiation, FinaSU UAPI 7 (`KSU_IOCTL_GET_UID_POLICY_SNAPSHOT`, `KSU_IOCTL_GET_UID_POLICY_EVENT_FD`, `KSU_IOCTL_CHECK_FASTBOOTD`), FinaSU helpers (`finasu_dynamic_manager`, `finasu_uts_view`, `finasu_mount_view_filter`, `finasu_net_isolate`), modular `selinux_hide`, `module_blacklist`, and `preinit`.
+- **SUSFS v2.4.0 Integration:** Kernel-level inline hooks for hiding mount namespaces, process paths, open redirects, kernel status, symbols, cmdline/bootconfig, AVC log spoofing, and priority/ioprio UID filtering (`sus_mount`, `sus_path`, `sus_kstat`, `sus_map`, `open_redirect`, `PRIORITY_UID_FILTER`).
+- **NoMount v2.3.1 Integration (`CONFIG_NOMOUNT=y`):** Self-contained VFS path redirection subsystem (`fs/nomount/`) using key-type registration and superblock/inode/file operation wrapping without invasive core VFS struct changes.
+- **Multi-Manager Support:** Native certificate verification & per-manager feature/UAPI negotiation for:
+  - **BakaSU / ReSukiSU** (`d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64`, UAPI 6–7)
+  - **FinaSU (`LyraVoid/FinaSU`)** (`2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458` + `finasu_dynamic_manager`, UAPI 5–7)
+  - **Official KernelSU (`tiann/KernelSU`)** (`c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6`, UAPI 4)
+  - **KernelSU-Next** (`79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7` + alt key `a6ed6cedaaffa928d69a92a2df5cf2891ffb1f588d523cf5978706d75c918a52`, UAPI 4–5)
+  - **SukiSU-Ultra** (`947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef`)
+  - **MilkSU** (`86330097ea9dd3046a802d6ba1d9fd897dd5df87a5930b674d819179550a0d0f`)
+  - **Wild KSU** (`52d52c546f75448464566da175d72b2c147bc5cb55a10886941da2a20ca2efac`)
+  - **Dynamic Manager:** Configurable runtime manager signature support via `dynamic_manager` and `finasu_dynamic_manager`.
 
 ### Baseband Guard (BBG) LSM
 - Embedded security module in `CONFIG_LSM` (`baseband_guard`).
