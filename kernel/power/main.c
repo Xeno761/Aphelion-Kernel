@@ -856,6 +856,9 @@ static ssize_t pm_freeze_timeout_store(struct kobject *kobj,
 {
 	unsigned long val;
 
+	/* Prevent Android userspace from raising freeze timeout back to 20s */
+	return n;
+
 	if (kstrtoul(buf, 10, &val))
 		return -EINVAL;
 
