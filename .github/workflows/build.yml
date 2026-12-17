@@ -371,6 +371,7 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           make ARCH=arm64 LLVM=1 O="$out" aphelion_defconfig 2>&1 | tee ci-out/logs/configure.log
           make ARCH=arm64 LLVM=1 O="$out" olddefconfig 2>&1 | tee -a ci-out/logs/configure.log
+          make ARCH=arm64 LLVM=1 O="$out" syncconfig >/dev/null
           cp -p "$out/.config" ci-out/logs/configured.config
           cp -p arch/arm64/configs/aphelion_defconfig ci-out/logs/aphelion_defconfig
           cp -p arch/arm64/configs/aphelion_release.config ci-out/logs/aphelion_release.config
@@ -392,7 +393,10 @@ jobs:
           require_line 'CONFIG_MODULE_SIG_SHA1=y'
           require_line 'CONFIG_MODULE_SIG_HASH="sha1"'
           require_line 'CONFIG_RANDSTRUCT_NONE=y'
-          require_line 'CONFIG_LOCALVERSION="-aphelion-v1.8.0"'
+          if ! grep -Eq '^CONFIG_LOCALVERSION="-aphelion-v1\.9\.0(-nightly)?"$' "$cfg"; then
+            echo "::error::Required kernel config line missing: CONFIG_LOCALVERSION=\"-aphelion-v1.9.0[-nightly]\""
+            exit 1
+          fi
           require_line '# CONFIG_LOCALVERSION_AUTO is not set'
           require_line 'CONFIG_SMP=y'
           require_line 'CONFIG_PREEMPT_BUILD=y'
@@ -570,7 +574,10 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           mkdir -p ci-out/artifacts/anykernel3
           mode_label="${BUILD_MODE//_/-}"
-          zip_name="aphelion-kernel-${COMMIT_SHORT}-${mode_label}.zip"
+          rel_tag="${EXPECTED_RELEASE#6.1.183-}"
+          rel_tag="${rel_tag%+}"
+          rel_tag="${rel_tag#aphelion-}"
+          zip_name="aphelion-kernel-${rel_tag}-${COMMIT_SHORT}-${mode_label}.zip"
           ak3_vermagic="${EXPECTED_VERMAGIC}"
           scripts/build_anykernel_zip.sh \
             --image "${out}/arch/arm64/boot/Image" \

@@ -50,8 +50,8 @@ ccache -o compression=true > /dev/null 2>&1
 ccache -o sloppiness= > /dev/null 2>&1
 
 # 2. Stable build identity preserves the known-good vermagic and reproducibility.
-#    CONFIG_LOCALVERSION is "-aphelion-v1.8.0"; setting LOCALVERSION=+ forces
-#    the known-good release suffix "6.1.183-aphelion-v1.8.0+" regardless of tags.
+#    CONFIG_LOCALVERSION is "-aphelion-v1.9.0-nightly"; setting LOCALVERSION=+ forces
+#    the release suffix "6.1.183-aphelion-v1.9.0-nightly+" regardless of tags.
 export LOCALVERSION="+"
 export TZ='UTC'
 export KBUILD_BUILD_USER='builder'
