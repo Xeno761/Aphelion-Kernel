@@ -11,7 +11,43 @@
 
 ---
 
-## 2. Standard Flashing Steps (Prebuilt `boot.img`)
+## 2. Kernel-only AnyKernel3 Recovery ZIP
+
+The CI `device_ready` and `release` builds produce
+`aphelion-kernel-<commit>-<mode>.zip` in the `aphelion-anykernel3` artifact
+along with its `.sha256` sidecar and `SHA256SUMS`.
+
+1. Verify the ZIP checksum before copying it to the tablet:
+   ```bash
+   sha256sum -c aphelion-kernel-<commit>-<mode>.zip.sha256
+   sha256sum -c SHA256SUMS
+   ```
+2. Back up your active stock `boot` partition to a safe PC location before any
+   kernel change:
+   ```bash
+   adb shell su -c 'dd if=/dev/block/by-name/boot$(getprop ro.boot.slot_suffix) of=/sdcard/stock_boot.img'
+   adb pull /sdcard/stock_boot.img stock_boot.img
+   ```
+3. Boot into recovery (TWRP/custom recovery) and apply the ZIP from recovery or
+   `adb sideload`:
+   ```bash
+   adb sideload aphelion-kernel-<commit>-<mode>.zip
+   ```
+   The installer checks the device name (`TB373FU`/`TB375FC`, including
+   lowercase variants), then uses `split_boot; flash_boot;` on `BLOCK=boot` for
+   the active slot. It replaces only the kernel in the existing on-device
+   `boot` partition and preserves the existing ramdisk, header fields and AVB
+   flags. It does not include modules and does not ship or touch `init_boot`,
+   `vendor_boot`, `dtbo`, `vbmeta`, `vendor_dlkm` or `system_dlkm`.
+4. Reboot to system and confirm the kernel version and vendor modules load.
+
+Do not flash the AnyKernel3 ZIP with fastboot. Compilation and packaging
+success is **not** boot or performance verification; keep the stock `boot`
+backup and roll back with fastbootd if boot fails.
+
+---
+
+## 3. Standard Flashing Steps (Prebuilt `boot.img`)
 
 1. Reboot the tablet into fastbootd:
    ```bash
@@ -37,7 +73,7 @@
 
 ---
 
-## 3. Bootloop Troubleshooting: Repack `Image` into Your Own `boot.img`
+## 4. Bootloop Troubleshooting: Repack `Image` into Your Own `boot.img`
 
 ### Why Does a Bootloop Occur?
 On Android 14 GKI devices, `boot.img` contains both the Linux kernel (`kernel`) and the generic first-stage `ramdisk`. If your tablet is running a different firmware version or custom ROM port (such as Lenovo ZUI 16 vs ZUI 17.5, or a Samsung One UI port / GSI):
@@ -111,7 +147,7 @@ If you have root or access to a root shell:
 
 ---
 
-## 4. Emergency Rollback
+## 5. Emergency Rollback
 
 If you ever need to revert:
 1. Hold **Volume Down + Power** to re-enter fastboot mode.

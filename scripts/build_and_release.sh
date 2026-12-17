@@ -42,22 +42,30 @@ echo "[*] Toolchain     : ${CLANG_DIR} ($(clang --version | head -n 1))"
 echo "[*] Defconfig     : ${DEFCONFIG}"
 echo "[*] Architecture  : ${ARCH}"
 
-# 1. Setup ccache configuration
+# 1. Setup ccache configuration (safe defaults: no sloppiness flags).
 export CCACHE_DIR="$HOME/.ccache"
 export CCACHE_MAXSIZE="40G"
-ccache -M 40G > /dev/null 2>&1
+ccache -M "${CCACHE_MAXSIZE}" > /dev/null 2>&1
 ccache -o compression=true > /dev/null 2>&1
-ccache -o sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime > /dev/null 2>&1
+ccache -o sloppiness= > /dev/null 2>&1
 
-# 2. Stable build identity preserves reproducibility and ccache hits.
-export TZ='Asia/Kolkata'
-export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-}"
+# 2. Stable build identity preserves the known-good vermagic and reproducibility.
+#    CONFIG_LOCALVERSION is "-aphelion-v1.8.0"; setting LOCALVERSION=+ forces
+#    the known-good release suffix "6.1.183-aphelion-v1.8.0+" regardless of tags.
+export LOCALVERSION="+"
+export TZ='UTC'
 export KBUILD_BUILD_USER='builder'
 export KBUILD_BUILD_HOST='wsl'
 export ARCH="${ARCH}"
 export SUBARCH="${SUBARCH}"
 
 cd "${KERNEL_DIR}"
+
+if [ -z "${KBUILD_BUILD_TIMESTAMP:-}" ]; then
+    commit_epoch="$(git -C "${KERNEL_DIR}" log -1 --format=%ct)"
+    KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${commit_epoch}" '+%a %b %d %H:%M:%S UTC %Y')"
+fi
+export KBUILD_BUILD_TIMESTAMP
 
 # 3. Create out directory
 mkdir -p "${OUT_DIR}"
@@ -69,7 +77,7 @@ make ARCH="${ARCH}" LLVM=1 O="${OUT_DIR}" olddefconfig
 
 # 5. Compile Kernel Image with all available CPU threads
 echo "[*] Compiling Kernel Image with Kbuild & ccache (-j$(nproc))..."
-make -j$(nproc) ARCH="${ARCH}" LLVM=1 O="${OUT_DIR}" CC="ccache clang" Image
+make -j"$(nproc)" ARCH="${ARCH}" LLVM=1 O="${OUT_DIR}" CC="ccache clang" Image
 
 # 6. Verification Step
 TARGET_IMAGE="${OUT_DIR}/arch/arm64/boot/Image"
