@@ -2051,4 +2051,12 @@ config ARCH_HAS_SYNC_CORE_BEFORE_USERMODE
 config ARCH_HAS_SYSCALL_WRAPPER
 	def_bool n
 
+config APHELION_PROFILES
+	bool "Aphelion adaptive kernel performance profiles"
+	default y
+	depends on SYSFS
+	help
+	  Exposes /sys/kernel/aphelion_profile/{mode,status} with bounded
+	  battery, balanced, performance, and gaming subsystem profiles.
+
 source "init/Kconfig.gki"
