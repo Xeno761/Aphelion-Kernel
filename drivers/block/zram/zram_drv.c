@@ -42,9 +42,6 @@ static DEFINE_MUTEX(zram_index_mutex);
 
 static int zram_major;
 static const char *default_compressor = CONFIG_ZRAM_DEF_COMP;
-#ifdef CONFIG_ZRAM_MULTI_COMP
-static const char *default_recompressor = "zstd";
-#endif
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
@@ -1044,11 +1041,7 @@ static ssize_t max_comp_streams_store(struct device *dev,
 static void comp_algorithm_set(struct zram *zram, u32 prio, const char *alg)
 {
 	/* Do not free statically defined compression algorithms */
-	if (zram->comp_algs[prio] != default_compressor
-#ifdef CONFIG_ZRAM_MULTI_COMP
-	    && zram->comp_algs[prio] != default_recompressor
-#endif
-	   )
+	if (zram->comp_algs[prio] != default_compressor)
 		kfree(zram->comp_algs[prio]);
 
 	zram->comp_algs[prio] = alg;
@@ -2215,7 +2208,12 @@ static void zram_reset_device(struct zram *zram)
 
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
 #ifdef CONFIG_ZRAM_MULTI_COMP
-	comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, default_recompressor);
+	{
+		u32 prio;
+
+		for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++)
+			comp_algorithm_set(zram, prio, NULL);
+	}
 #endif
 	up_write(&zram->init_lock);
 }
@@ -2464,9 +2462,6 @@ static int zram_add(void)
 		goto out_cleanup_disk;
 
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
-#ifdef CONFIG_ZRAM_MULTI_COMP
-	comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, default_recompressor);
-#endif
 
 	zram_debugfs_register(zram);
 	pr_info("Added device: %s\n", zram->disk->disk_name);
