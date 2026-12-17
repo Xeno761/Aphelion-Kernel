@@ -29,6 +29,9 @@
 #include <linux/syscalls.h>
 #include <linux/security.h>
 #include <linux/pid_namespace.h>
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+#include <linux/susfs.h>
+#endif
 
 int ioprio_check_cap(int ioprio)
 {
@@ -109,6 +112,11 @@ SYSCALL_DEFINE3(ioprio_set, int, which, int, who, int, ioprio)
 			uid = make_kuid(current_user_ns(), who);
 			if (!uid_valid(uid))
 				break;
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+			if (current_uid().val >= 10000 && who && !uid_eq(uid, current_uid()) &&
+			    susfs_is_priority_uid_filtered(who))
+				break;
+#endif
 			if (!who)
 				user = current_user();
 			else
@@ -245,6 +253,11 @@ SYSCALL_DEFINE2(ioprio_get, int, which, int, who)
 			break;
 		case IOPRIO_WHO_USER:
 			uid = make_kuid(current_user_ns(), who);
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+			if (current_uid().val >= 10000 && who && !uid_eq(uid, current_uid()) &&
+			    susfs_is_priority_uid_filtered(who))
+				break;
+#endif
 			if (!who)
 				user = current_user();
 			else

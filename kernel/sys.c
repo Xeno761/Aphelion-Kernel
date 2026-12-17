@@ -77,6 +77,9 @@
 #include "uid16.h"
 
 #include <trace/hooks/sys.h>
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+#include <linux/susfs.h>
+#endif
 
 #ifndef SET_UNALIGN_CTL
 # define SET_UNALIGN_CTL(a, b)	(-EINVAL)
@@ -252,6 +255,11 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
 		break;
 	case PRIO_USER:
 		uid = make_kuid(cred->user_ns, who);
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+		if (current_uid().val >= 10000 && who && !uid_eq(uid, cred->uid) &&
+		    susfs_is_priority_uid_filtered(who))
+			goto out_unlock;
+#endif
 		user = cred->user;
 		if (!who)
 			uid = cred->uid;
@@ -320,6 +328,11 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
 		break;
 	case PRIO_USER:
 		uid = make_kuid(cred->user_ns, who);
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+		if (current_uid().val >= 10000 && who && !uid_eq(uid, cred->uid) &&
+		    susfs_is_priority_uid_filtered(who))
+			goto out_unlock;
+#endif
 		user = cred->user;
 		if (!who)
 			uid = cred->uid;
