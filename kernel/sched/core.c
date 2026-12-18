@@ -1303,6 +1303,10 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
+#ifdef CONFIG_SCHED_BORE
+extern unsigned int sched_bore;
+#endif
+
 static void set_load_weight(struct task_struct *p, bool update_load)
 {
 	int prio = p->static_prio - MAX_RT_PRIO;
@@ -1316,6 +1320,15 @@ static void set_load_weight(struct task_struct *p, bool update_load)
 		load->inv_weight = WMULT_IDLEPRIO;
 		return;
 	}
+
+#ifdef CONFIG_SCHED_BORE
+	if (p->sched_class == &fair_sched_class) {
+		if (likely(sched_bore))
+			prio = min_t(int, 39, prio + (u8)p->se._bore_pad);
+		else
+			p->se._bore_pad = 0;
+	}
+#endif
 
 	/*
 	 * SCHED_OTHER tasks have to update their load when changing their
@@ -4820,6 +4833,9 @@ static void fork_burst_penalty(struct task_struct *p) {
 		se->prev_burst_penalty = 0;
 	}
 	se->burst_penalty = se->prev_burst_penalty;
+	se->_bore_pad = likely(sched_bore) ? (se->burst_penalty >> 2) : 0;
+	if (p->sched_class == &fair_sched_class && !task_has_idle_policy(p))
+		set_load_weight(p, false);
 }
 #endif // CONFIG_SCHED_BORE
 
@@ -7577,8 +7593,16 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 			p->dl.pi_se = &p->dl;
 		else if (rt_prio(oldprio))
 			p->rt.timeout = 0;
-		else if (!task_has_idle_policy(p))
-			reweight_task(p, prio - MAX_RT_PRIO);
+		else if (!task_has_idle_policy(p)) {
+			int fair_prio = prio - MAX_RT_PRIO;
+#ifdef CONFIG_SCHED_BORE
+			if (likely(sched_bore))
+				fair_prio = min_t(int, 39, fair_prio + (u8)p->se._bore_pad);
+			else
+				p->se._bore_pad = 0;
+#endif
+			reweight_task(p, fair_prio);
+		}
 	}
 
 	__setscheduler_prio(p, prio);

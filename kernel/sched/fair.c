@@ -6420,11 +6420,19 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	util_est_dequeue(&rq->cfs, p);
 #ifdef CONFIG_SCHED_BORE
-	if (task_sleep && likely(sched_bore)) {
-		cfs_rq = cfs_rq_of(se);
-		if (cfs_rq->curr == se)
-			update_curr(cfs_rq);
-		restart_burst(se);
+	if (task_sleep) {
+		if (likely(sched_bore)) {
+			cfs_rq = cfs_rq_of(se);
+			if (cfs_rq->curr == se)
+				update_curr(cfs_rq);
+			restart_burst(se);
+		} else if (unlikely(se->_bore_pad)) {
+			se->burst_time = 0;
+			se->prev_burst_penalty = 0;
+			se->curr_burst_penalty = 0;
+			se->burst_penalty = 0;
+			update_burst_score(se);
+		}
 	}
 #endif // CONFIG_SCHED_BORE
 
