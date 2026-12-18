@@ -48,7 +48,7 @@ static struct aphelion_native_mod aphelion_native_mods[] = {
 	{ .name = NULL }
 };
 
-static bool aphelion_native_enabled = true;
+static bool aphelion_native_enabled = false;
 static char aphelion_native_exclude[256];
 
 static int __init aphelion_native_setup(char *str)
