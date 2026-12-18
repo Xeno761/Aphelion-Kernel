@@ -67,7 +67,7 @@ void tcp_rate_skb_sent(struct sock *sk, struct sk_buff *skb)
 	TCP_SKB_CB(skb)->tx.delivered		= tp->delivered;
 	TCP_SKB_CB(skb)->tx.delivered_ce	= tp->delivered_ce;
 	TCP_SKB_CB(skb)->tx.is_app_limited	= tp->app_limited ? 1 : 0;
-	TCP_SKB_CB(skb)->tx.in_flight		= tcp_packets_in_flight(tp) +
+	TCP_SKB_CB(skb)->in_flight		= tcp_packets_in_flight(tp) +
 						  tcp_skb_pcount(skb);
 }
 
@@ -99,7 +99,7 @@ void tcp_rate_skb_delivered(struct sock *sk, struct sk_buff *skb,
 		rs->is_app_limited   = scb->tx.is_app_limited;
 		rs->is_retrans	     = scb->sacked & TCPCB_RETRANS;
 		rs->last_end_seq     = scb->end_seq;
-		rs->tx_in_flight     = scb->tx.in_flight;
+		rs->tx_in_flight     = scb->in_flight;
 
 		/* Record send time of most recently ACKed packet: */
 		tp->first_tx_mstamp  = tx_tstamp;
