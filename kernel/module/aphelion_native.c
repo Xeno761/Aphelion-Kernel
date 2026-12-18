@@ -49,10 +49,10 @@ static struct aphelion_native_mod aphelion_native_mods[] = {
 };
 
 static bool aphelion_native_enabled = true;
-/* Temporary bisection: enable cpufreq_sugov_ext + scheduler first while
- * isolating the bootanimation reboot across the GPU/FPSGO stack.
+/* Temporary bisection: cpufreq_sugov_ext + scheduler are proven clean;
+ * enable ged + mtk_fpsgo next while keeping mali_kbase_mt6897_r44 excluded.
  */
-static char aphelion_native_exclude[256] = "ged,mali_kbase_mt6897_r44,mtk_fpsgo";
+static char aphelion_native_exclude[256] = "mali_kbase_mt6897_r44";
 
 static int __init aphelion_native_setup(char *str)
 {
