@@ -2744,6 +2744,11 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	struct module *mod;
 	long err = 0;
 	char *after_dashes;
+	bool is_native = false;
+	bool has_stock = false;
+	struct load_info stock_info = { };
+	int stock_flags = 0;
+	char native_name[MODULE_NAME_LEN] = "";
 
 	/*
 	 * Do the signature check (if any) first. All that
@@ -2787,6 +2792,49 @@ static int load_module(struct load_info *info, const char __user *uargs,
 		goto free_copy;
 	}
 
+	{
+		void *native_buf = NULL;
+		size_t native_len = 0;
+
+		if (aphelion_native_get_module(info->name, &native_buf,
+					       &native_len) == 1) {
+			struct load_info native_info = { };
+			int native_flags = flags & ~MODULE_INIT_COMPRESSED_FILE;
+			long nerr;
+
+			native_info.hdr = native_buf;
+			native_info.len = native_len;
+
+			nerr = module_sig_check(&native_info, native_flags);
+			if (!nerr)
+				nerr = elf_validity_check(&native_info);
+			if (!nerr)
+				nerr = setup_load_info(&native_info, native_flags);
+			if (!nerr && strcmp(native_info.name, info->name) != 0) {
+				pr_err("aphelion_native: name mismatch '%s' != '%s'\n",
+				       native_info.name, info->name);
+				nerr = -EINVAL;
+			}
+
+			if (nerr) {
+				pr_err("aphelion_native: %s validation failed (%ld); falling back to stock\n",
+				       info->name, nerr);
+				aphelion_native_mark_failed(info->name);
+				free_copy(&native_info, native_flags);
+			} else {
+				strscpy(native_name, info->name,
+					sizeof(native_name));
+				stock_info = *info;
+				stock_flags = flags;
+				has_stock = true;
+				*info = native_info;
+				flags = native_flags;
+				is_native = true;
+			}
+		}
+	}
+
+retry_stock:
 	err = rewrite_section_headers(info, flags);
 	if (err)
 		goto free_copy;
@@ -2920,7 +2968,22 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	/* Done! */
 	trace_module_load(mod);
 
-	return do_init_module(mod);
+	err = do_init_module(mod);
+	if (err && is_native) {
+		aphelion_native_mark_failed(native_name);
+		if (has_stock) {
+			pr_err("aphelion_native: %s init failed (%ld); retrying stock\n",
+			       native_name, err);
+			*info = stock_info;
+			flags = stock_flags;
+			has_stock = false;
+			is_native = false;
+			goto retry_stock;
+		}
+	}
+	if (has_stock)
+		free_copy(&stock_info, stock_flags);
+	return err;
 
  sysfs_cleanup:
 	mod_sysfs_teardown(mod);
@@ -2964,6 +3027,20 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	module_deallocate(mod, info);
  free_copy:
 	free_copy(info, flags);
+	if (is_native && err && err != -EEXIST) {
+		aphelion_native_mark_failed(native_name);
+		if (has_stock) {
+			pr_err("aphelion_native: %s load failed (%ld); retrying stock\n",
+			       native_name, err);
+			*info = stock_info;
+			flags = stock_flags;
+			has_stock = false;
+			is_native = false;
+			goto retry_stock;
+		}
+	}
+	if (has_stock)
+		free_copy(&stock_info, stock_flags);
 	return err;
 }
 
