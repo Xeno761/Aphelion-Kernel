@@ -19,6 +19,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/uaccess.h>
+#include <linux/delay.h>
 
 
 #include <gpueb_ipi.h>
@@ -938,7 +939,7 @@ static void gpu_power_change_notify_fdvfs(int power_on)
 
 static void mtk_set_ged_ready_handler(struct work_struct *work)
 {
-	static int retry_count;
+	int retry_count = 0;
 	int ret = 0;
 
 	do {
@@ -946,7 +947,13 @@ static void mtk_set_ged_ready_handler(struct work_struct *work)
 		ret = mtk_set_ged_ready(1);
 		GPUFDVFS_LOGI("(attempt %d) mtk_set_ged_ready return %d", retry_count,
 			ret);
-	} while (ret != 0);
+		if (ret != 0)
+			msleep(20);
+	} while (ret != 0 && retry_count < 50);
+
+	if (ret != 0)
+		GPUFDVFS_LOGE("mtk_set_ged_ready failed after %d attempts (%d)",
+			retry_count, ret);
 }
 
 void fdvfs_init(void)
@@ -956,6 +963,25 @@ void fdvfs_init(void)
 
 	g_fast_dvfs_ipi_channel = -1;
 	g_fdvfs_event_ipi_channel = -1;
+
+	mutex_init(&gsEBLock);
+
+	/* init sysram for debug before registering IPI/work handlers */
+	mtk_gpueb_dvfs_sysram_base_addr =
+		_gpu_fastdvfs_of_ioremap("mediatek,gpu_fdvfs");
+
+	if (mtk_gpueb_dvfs_sysram_base_addr == NULL) {
+		GPUFDVFS_LOGE("can't find fdvfs sysram");
+		return;
+	}
+
+	g_psEBWorkQueue =
+		alloc_ordered_workqueue("ged_eb",
+			WQ_FREEZABLE | WQ_MEM_RECLAIM);
+	if (!g_psEBWorkQueue) {
+		GPUFDVFS_LOGE("fail to alloc ged_eb workqueue");
+		return;
+	}
 
 	/* init ipi channel */
 	if (g_fast_dvfs_ipi_channel < 0) {
@@ -983,32 +1009,12 @@ void fdvfs_init(void)
 
 		mtk_ipi_register(get_gpueb_ipidev(), g_fdvfs_event_ipi_channel,
 				(void *)fast_dvfs_eb_event_handler, NULL, &fdvfs_event_ipi_rcv_msg);
-
-		g_psEBWorkQueue =
-			alloc_ordered_workqueue("ged_eb",
-				WQ_FREEZABLE | WQ_MEM_RECLAIM);
-
-		// send ready message to GPUEB so top clock can now be handled
-		if (g_ged_gpu_freq_notify_support) {
-			INIT_WORK(&sg_notify_ged_ready_work, mtk_set_ged_ready_handler);
-			schedule_work(&sg_notify_ged_ready_work);
-		}
 	}
 
 	GPUFDVFS_LOGI("succeed to register channel: (%d)(%d), ipi_size: %u\n",
 		g_fast_dvfs_ipi_channel,
 		g_fdvfs_event_ipi_channel,
 		FDVFS_IPI_DATA_LEN);
-
-
-	/* init sysram for debug */
-	mtk_gpueb_dvfs_sysram_base_addr =
-		_gpu_fastdvfs_of_ioremap("mediatek,gpu_fdvfs");
-
-	if (mtk_gpueb_dvfs_sysram_base_addr == NULL) {
-		GPUFDVFS_LOGE("can't find fdvfs sysram");
-		return;
-	}
 
 	mtk_register_gpu_power_change("fdvfs", gpu_power_change_notify_fdvfs);
 
@@ -1019,7 +1025,11 @@ void fdvfs_init(void)
 		hrtimer_start(&g_HT_fdvfs_debug,
 			ns_to_ktime(GED_FDVFS_TIMER_TIMEOUT), HRTIMER_MODE_REL);
 
-	mutex_init(&gsEBLock);
+	// send ready message to GPUEB so top clock can now be handled
+	if (g_ged_gpu_freq_notify_support) {
+		INIT_WORK(&sg_notify_ged_ready_work, mtk_set_ged_ready_handler);
+		schedule_work(&sg_notify_ged_ready_work);
+	}
 }
 
 void fdvfs_exit(void)

@@ -111,6 +111,9 @@ GED_ERROR ged_gpu_slc_init(void)
 
 void ged_gpu_slc_dynamic_mode(unsigned int idx)
 {
+	if (!g_slc_stat)
+		return;
+
 	/* clear and change mode*/
 	g_slc_stat->mode = idx;
 	g_slc_stat->policy_0_hit_rate_r = 0;
