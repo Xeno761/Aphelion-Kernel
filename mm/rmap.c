@@ -1316,6 +1316,7 @@ void folio_add_new_anon_rmap(struct folio *folio,
 	VM_BUG_ON_VMA(address < vma->vm_start ||
 		      address + (nr * PAGE_SIZE) > vma->vm_end, vma);
 	__folio_set_swapbacked(folio);
+	__page_set_anon_rmap(page, vma, address, 1);
 	for (i = 0; i < nr; i++) {
 		struct page *subpage = folio_page(folio, i);
 
@@ -1324,7 +1325,6 @@ void folio_add_new_anon_rmap(struct folio *folio,
 		SetPageAnonExclusive(subpage);
 	}
 	__mod_lruvec_page_state(page, NR_ANON_MAPPED, nr);
-	__page_set_anon_rmap(page, vma, address, 1);
 	trace_android_vh_page_add_new_anon_rmap(page, vma, address);
 }
 

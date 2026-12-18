@@ -914,7 +914,10 @@ struct tcp_skb_cb {
 			eor:1,		/* Is skb MSG_EOR marked? */
 			has_rxtstamp:1,	/* SKB has a RX timestamp	*/
 			unused:5;
-	__u32		ack_seq;	/* Sequence number ACK'd	*/
+	union {
+		__u32	ack_seq;	/* Sequence number ACK'd (incoming) */
+		__u32	tx_lost;	/* pkts lost so far upon tx (outgoing) */
+	};
 	__u32		in_flight;	/* packets in flight upon tx	*/
 	union {
 		struct {

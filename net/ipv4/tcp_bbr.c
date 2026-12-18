@@ -1231,7 +1231,7 @@ static u32 bbr_inflight_hi_from_lost_skb(const struct sock *sk,
 		      "lost_prev: %d pcount: %d seq: %u end_seq: %u reneg: %u",
 		      tcp_snd_cwnd(tp), inet_csk(sk)->icsk_ca_state,
 		      tp->packets_out, tp->lost_out, tcp_packets_in_flight(tp),
-		      rs->tx_in_flight, 0, tp->lost,
+		      rs->tx_in_flight, TCP_SKB_CB(skb)->tx_lost, tp->lost,
 		      rs->lost, lost_prev, pcount,
 		      TCP_SKB_CB(skb)->seq, TCP_SKB_CB(skb)->end_seq,
 		      tp->is_sack_reneg))
@@ -2185,8 +2185,8 @@ __bpf_kfunc static void bbr_skb_marked_lost(struct sock *sk,
 	 * estimates what happened in the flight leading up to this lost skb,
 	 * then see if the loss rate went too high, and if so at which packet.
 	 */
-	rs.tx_in_flight = bbr->inflight_latest;
-	rs.lost = tp->lost;
+	rs.tx_in_flight = scb->in_flight;
+	rs.lost = tp->lost - scb->tx_lost;
 	rs.is_app_limited = scb->tx.is_app_limited;
 	if (bbr_is_inflight_too_high(sk, &rs)) {
 		rs.tx_in_flight = bbr_inflight_hi_from_lost_skb(sk, &rs, skb);
