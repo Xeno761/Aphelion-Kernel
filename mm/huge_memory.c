@@ -57,7 +57,7 @@
  */
 unsigned long huge_anon_orders_always __read_mostly;
 unsigned long huge_anon_orders_madvise __read_mostly;
-unsigned long huge_anon_orders_inherit __read_mostly = 1 << 4; /* 64KB contpte inherit for games/ART heap */
+unsigned long huge_anon_orders_inherit __read_mostly;
 
 unsigned long transparent_hugepage_flags __read_mostly =
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS
