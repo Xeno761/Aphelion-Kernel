@@ -90,8 +90,8 @@ jobs:
         run: |
           set -euo pipefail
           actionlint -shellcheck=shellcheck .github/workflows/build.yml
-          shellcheck scripts/build_anykernel_zip.sh scripts/build_and_release.sh
-          python3 -m py_compile scripts/validate_kmi.py
+          shellcheck scripts/build_anykernel_zip.sh scripts/build_and_release.sh scripts/build_aphelion_native.sh scripts/gen_aphelion_native_mods.sh
+          python3 -m py_compile scripts/validate_kmi.py scripts/audit_native_mod.py scripts/extract_vendor_symvers.py
 
   build:
     needs: lint
@@ -524,6 +524,19 @@ jobs:
           [ -s "$out/vmlinux.symvers" ] || { echo "::error::vmlinux.symvers missing or empty"; exit 1; }
           echo "module_count=${count}" | tee -a ci-out/logs/build-info.txt
 
+      - name: Build and embed MT6897 native performance modules (Pass 2 & 3)
+        if: ${{ inputs.mode == 'device_ready' || inputs.mode == 'release' }}
+        id: build_native_mods
+        run: |
+          set -euo pipefail
+          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
+          start=$(date +%s)
+          out="$GITHUB_WORKSPACE/out"
+          OUT="$out" JOBS="${BUILD_JOBS}" CC="ccache clang" \
+            scripts/build_aphelion_native.sh --skip-pass1 --target Image \
+            2>&1 | tee ci-out/logs/native-mods.txt
+          echo "native_mods_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
+
       - name: Validate KMI, CRCs and vermagic
         if: ${{ inputs.mode != 'targeted' }}
         id: validate_kmi
@@ -710,9 +723,16 @@ jobs:
             echo ""
             echo "### Timings and cache"
             echo '```'
-            grep -E '^(configure_seconds|image_build_seconds|kernel_build_seconds|targeted_build_seconds|validation_seconds|package_seconds|build_duration_seconds|build_jobs|image_bytes)=' ci-out/logs/build-info.txt || true
+            grep -E '^(configure_seconds|image_build_seconds|kernel_build_seconds|native_mods_seconds|targeted_build_seconds|validation_seconds|package_seconds|build_duration_seconds|build_jobs|image_bytes)=' ci-out/logs/build-info.txt || true
             ccache -s 2>&1 || true
             echo '```'
+            if [ -f ci-out/logs/native-mods.txt ]; then
+              echo ""
+              echo "### MT6897 native performance modules"
+              echo '```'
+              grep -E '^(=== AUDIT:|MISSING_CONSUMED_EXPORTS:|missing_import_ns|kCFI shared=|     staged |Image = )' ci-out/logs/native-mods.txt || true
+              echo '```'
+            fi
             if [ -f ci-out/logs/kmi-validation.txt ]; then
               echo ""
               echo "### KMI validation"
