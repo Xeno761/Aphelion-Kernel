@@ -928,6 +928,8 @@ struct tcp_skb_cb {
 			u64 first_tx_mstamp;
 			/* when we reached the "delivered" count */
 			u64 delivered_mstamp;
+			/* packets in flight when skb was sent */
+			__u32 in_flight;
 		} tx;   /* only used for outgoing skbs */
 		union {
 			struct inet_skb_parm	h4;

@@ -279,7 +279,7 @@ static struct ctl_table sched_fair_sysctls[] = {
 		.data		= &sched_burst_cache_lifetime,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
-		.proc_handler = proc_dointvec,
+		.proc_handler = proc_douintvec,
 	},
 	{
 		.procname	= "sched_burst_fork_atavistic",
