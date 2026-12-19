@@ -736,7 +736,7 @@ static struct xgf_dep *xgf_add_dep_task(int tid,
 	struct xgf_dep *iter;
 	struct rb_root *r = NULL;
 	struct rb_node **p = NULL;
-	struct rb_node *parent;
+	struct rb_node *parent = NULL;
 
 	switch (type) {
 	case FPSGO_TYPE:

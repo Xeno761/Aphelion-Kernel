@@ -131,10 +131,14 @@ build_and_stage() {
 	mkdir -p "$(dirname "${bdir}")"
 	cp -a "${mdir}" "${bdir}"
 
+	# Stock Android GKI 6.1 builds vendor modules with CONFIG_INIT_STACK_ALL_ZERO=y
+	# (-ftrivial-auto-var-init=zero). Enforce the same zero-init for all 6 out-of-tree
+	# MTK/Novatek modules even when aphelion_defconfig sets CONFIG_INIT_STACK_NONE=y.
 	"${MAKE_COMMON[@]}" \
 		M="${bdir}" \
 		DEVICE_MODULES_PATH="${DEVICE_MODULES_PATH}" \
 		KBUILD_EXTRA_SYMBOLS="${symvers}" \
+		KCFLAGS="${KCFLAGS:+${KCFLAGS} }-ftrivial-auto-var-init=zero" \
 		"$@" \
 		modules
 
