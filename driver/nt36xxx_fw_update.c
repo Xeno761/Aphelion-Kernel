@@ -18,6 +18,7 @@
 
 #include <linux/firmware.h>
 #include <linux/gpio.h>
+#include <linux/mm.h>
 
 #include "nt36xxx.h"
 
@@ -31,6 +32,8 @@ bool need_write_charger_state_flag = false;
 
 static ktime_t start, end;
 const struct firmware *fw_entry = NULL;
+static struct firmware fw_cached_entry;
+static bool fw_using_cache;
 static size_t fw_need_write_size = 0;
 static uint8_t *fwbuf = NULL;
 
@@ -303,13 +306,27 @@ Description:
 return:
 	n.a.
 *******************************************************/
+void nvt_fw_cache_free(void)
+{
+	if (!ts)
+		return;
+
+	if (ts->fw_cache) {
+		kvfree(ts->fw_cache);
+		ts->fw_cache = NULL;
+		ts->fw_cache_size = 0;
+		ts->fw_cache_name[0] = '\0';
+	}
+}
+
 static void update_firmware_release(void)
 {
-	if (fw_entry) {
+	if (fw_entry && !fw_using_cache) {
 		release_firmware(fw_entry);
 	}
 
 	fw_entry = NULL;
+	fw_using_cache = false;
 }
 
 /*******************************************************
@@ -328,9 +345,28 @@ static int32_t update_firmware_request(char *filename)
 		return -ENOENT;
 	}
 
+	/* Aphelion: serve validated firmware directly from RAM cache on wake/recovery */
+	if (ts->fw_cache && ts->fw_cache_size > 0 &&
+	    strncmp(ts->fw_cache_name, filename, sizeof(ts->fw_cache_name)) == 0) {
+		fw_cached_entry.data = ts->fw_cache;
+		fw_cached_entry.size = ts->fw_cache_size;
+		fw_entry = &fw_cached_entry;
+		fw_using_cache = true;
+
+		if (nvt_get_fw_need_write_size(fw_entry) ||
+		    nvt_bin_header_parser(fw_entry->data, fw_entry->size)) {
+			NVT_ERR("cached firmware parse failed; falling back to VFS\n");
+			update_firmware_release();
+			nvt_fw_cache_free();
+		} else {
+			return 0;
+		}
+	}
+
 	while (1) {
 		NVT_LOG("filename is %s\n", filename);
 
+		fw_using_cache = false;
 		ret = request_firmware(&fw_entry, filename, &ts->client->dev);
 		if (ret) {
 			NVT_ERR("firmware load failed, ret=%d\n", ret);
@@ -358,6 +394,22 @@ static int32_t update_firmware_request(char *filename)
 			NVT_ERR("bin header parser failed\n");
 			goto invalid;
 		} else {
+			/* Cache validated firmware image in RAM to eliminate VFS I/O on wake/recovery */
+			if (!ts->fw_cache || ts->fw_cache_size != fw_entry->size ||
+			    strncmp(ts->fw_cache_name, filename, sizeof(ts->fw_cache_name)) != 0) {
+				uint8_t *buf = kvmalloc(fw_entry->size, GFP_KERNEL);
+
+				if (buf) {
+					memcpy(buf, fw_entry->data, fw_entry->size);
+					nvt_fw_cache_free();
+					ts->fw_cache = buf;
+					ts->fw_cache_size = fw_entry->size;
+					strscpy(ts->fw_cache_name, filename,
+						sizeof(ts->fw_cache_name));
+					NVT_LOG("cached firmware %s (%zu bytes) in RAM\n",
+						ts->fw_cache_name, ts->fw_cache_size);
+				}
+			}
 			break;
 		}
 

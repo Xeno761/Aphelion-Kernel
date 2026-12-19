@@ -1008,7 +1008,7 @@ static bool nvt_rek_enabled;
 static bool nvt_rek_periodic;
 static bool nvt_rek_pending;
 static bool nvt_rek_release_armed;
-static unsigned int rek_interval_ms = 30000;  /* Aphelion: self-heal cadence */
+static unsigned int rek_interval_ms = 0;  /* Aphelion: event-driven ReK only by default */
 static DEFINE_MUTEX(nvt_rek_mutex);
 static DEFINE_SPINLOCK(nvt_rek_state_lock);
 static void nvt_rek_work_func(struct work_struct *work);
@@ -1293,10 +1293,16 @@ static ssize_t nvt_get_pen_id_write(struct file *filp, const char __user *buffer
 
 	NVT_LOG("++\n");
 
-	if(copy_from_user(cmd, buffer, count)) {
-		NVT_ERR("input value error\n");
+	if (count == 0 || count >= sizeof(cmd)) {
+		NVT_ERR("input length invalid (%zu)\n", count);
 		return -EINVAL;
 	}
+
+	if (copy_from_user(cmd, buffer, count)) {
+		NVT_ERR("input value error\n");
+		return -EFAULT;
+	}
+	cmd[count] = '\0';
 
 	if (kstrtouint(cmd, 0, &tmp)) {
 		NVT_ERR("kstrtouint error\n");

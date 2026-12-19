@@ -468,7 +468,7 @@ static bool nvt_begin_recovery_locked(enum nvt_recovery_reason reason)
 	nvt_diag.recoveries++;
 	nvt_diag.last_reason = reason;
 	nvt_diag.last_fault = now;
-	WRITE_ONCE(ts->fw_update_stat, 1);
+	WRITE_ONCE(ts->fw_update_stat, 0);
 	nvt_irq_enable(false);
 	nvt_release_contacts();
 	NVT_LOG("runtime recovery reason=%u, budget=%u/%u\n",
@@ -670,15 +670,33 @@ Description:
 return:
 	Executive outcomes. 0---succeed. -5---access fail.
 *******************************************************/
+void nvt_invalidate_page_cache(void)
+{
+	if (ts)
+		ts->cached_page_valid = false;
+}
+
 int32_t nvt_set_page(uint32_t addr)
 {
 	uint8_t buf[4] = {0};
+	uint32_t page = addr >> 7;
+	int32_t ret;
+
+	if (ts->cached_page_valid && ts->cached_page == page)
+		return 0;
 
 	buf[0] = 0xFF;	//set index/page/addr command
 	buf[1] = (addr >> 15) & 0xFF;
 	buf[2] = (addr >> 7) & 0xFF;
 
-	return CTP_SPI_WRITE(ts->client, buf, 3);
+	ret = CTP_SPI_WRITE(ts->client, buf, 3);
+	if (!ret) {
+		ts->cached_page = page;
+		ts->cached_page_valid = true;
+	} else {
+		ts->cached_page_valid = false;
+	}
+	return ret;
 }
 
 /*******************************************************
@@ -692,6 +710,9 @@ int32_t nvt_write_addr(uint32_t addr, uint8_t data)
 {
 	int32_t ret = 0;
 	uint8_t buf[4] = {0};
+
+	/* Direct page write bypasses nvt_set_page(); invalidate cache first. */
+	ts->cached_page_valid = false;
 
 	//---set xdata index---
 	buf[0] = 0xFF;	//set index/page/addr command
@@ -711,6 +732,9 @@ int32_t nvt_write_addr(uint32_t addr, uint8_t data)
 		NVT_ERR("write data to 0x%06X failed, ret = %d\n", addr, ret);
 		return ret;
 	}
+
+	ts->cached_page = addr >> 7;
+	ts->cached_page_valid = true;
 
 	return ret;
 }
@@ -981,6 +1005,7 @@ void nvt_sw_reset_idle(void)
 {
 	//---MCU idle cmds to SWRST_SIF_ADDR---
 	nvt_write_addr(ts->swrst_sif_addr, 0xAA);
+	nvt_invalidate_page_cache();
 
 	msleep(15);
 }
@@ -996,6 +1021,7 @@ void nvt_bootloader_reset(void)
 {
 	//---reset cmds to SWRST_SIF_ADDR---
 	nvt_write_addr(ts->swrst_sif_addr, 0x69);
+	nvt_invalidate_page_cache();
 
 	mdelay(5);	//wait tBRST2FR after Bootload RST
 
@@ -1003,6 +1029,7 @@ void nvt_bootloader_reset(void)
 		/* disable SPI_RD_FAST */
 		nvt_write_addr(SPI_RD_FAST_ADDR, 0x00);
 	}
+	nvt_invalidate_page_cache();
 
 	NVT_LOG("end\n");
 }
@@ -1418,50 +1445,54 @@ static void penraw_close(struct inode * inode, struct file * file)
 #define PENRAW_IOC_TYPE 'P'
 #define PENRAW_GET_VALUES _IOR(PENRAW_IOC_TYPE, 0, struct io_pen_report)
 
-static struct io_pen_report pen_report;	// return report
+static DEFINE_SPINLOCK(pen_buffer_lock);
 static long penraw_ioctl(struct file *file,
 	      unsigned int cmd, unsigned long arg)
 {
 	int len = 0;
-	unsigned long	flags;
+	unsigned long flags;
+	struct io_pen_report *report;
 	struct lenovo_pen_info *ppen_info;
 	unsigned char cnt;
 	unsigned char pen_buffer_rp;
 	unsigned char wp;
 	unsigned char num;
 
-	printk(KERN_ERR "penraw: ioctl: cmd=%04X, arg=%08lX\n",cmd,arg);
+	switch (cmd) {
+	case PENRAW_GET_VALUES:
+		report = kzalloc(sizeof(*report), GFP_KERNEL);
+		if (!report)
+			return -ENOMEM;
 
-	switch(cmd)
-	{
-		case PENRAW_GET_VALUES:
-			local_irq_save(flags);
-			wp = pen_buffer_wp;
-			num = pen_report_num;
-			local_irq_restore(flags);
-			if(MAX_IO_CONTROL_REPORT <= num) {
-				pen_buffer_rp = (unsigned char)((wp + (LENOVO_MAX_BUFFER - MAX_IO_CONTROL_REPORT)) % LENOVO_MAX_BUFFER);
-			} else {
+		spin_lock_irqsave(&pen_buffer_lock, flags);
+		wp = pen_buffer_wp;
+		num = pen_report_num;
+		if (num > MAX_IO_CONTROL_REPORT)
+			num = MAX_IO_CONTROL_REPORT;
+		if (MAX_IO_CONTROL_REPORT <= num)
+			pen_buffer_rp = (unsigned char)((wp + (LENOVO_MAX_BUFFER - MAX_IO_CONTROL_REPORT)) % LENOVO_MAX_BUFFER);
+		else
+			pen_buffer_rp = 0;
+		report->report_num = num;
+		ppen_info = (struct lenovo_pen_info *)&report->pen_info[0];
+		for (cnt = 0; cnt < num; cnt++) {
+			memcpy(ppen_info, &pen_buffer[pen_buffer_rp], sizeof(struct lenovo_pen_info));
+			ppen_info++;
+			pen_buffer_rp++;
+			if (LENOVO_MAX_BUFFER == pen_buffer_rp)
 				pen_buffer_rp = 0;
-			}
-			memset(&pen_report, 0, sizeof(pen_report));
-			pen_report.report_num = num;
-			ppen_info = (struct lenovo_pen_info *)&pen_report.pen_info[0];
-			for(cnt = 0; cnt < num; cnt++) {
-				memcpy(ppen_info, &pen_buffer[pen_buffer_rp], sizeof(struct lenovo_pen_info));
-				ppen_info++;
-				pen_buffer_rp++;
-				if(LENOVO_MAX_BUFFER == pen_buffer_rp) {
-					pen_buffer_rp = 0;
-				}
-			}
-			if (copy_to_user((void __user *)arg, &pen_report, sizeof(pen_report))) {
-				return -EFAULT;
-			}
-			break;
-		default:
-			printk(KERN_WARNING "unsupported command %d\n", cmd);
+		}
+		spin_unlock_irqrestore(&pen_buffer_lock, flags);
+
+		if (copy_to_user((void __user *)arg, report, sizeof(*report))) {
+			kfree(report);
 			return -EFAULT;
+		}
+		kfree(report);
+		break;
+	default:
+		pr_warn_ratelimited("[NVT-ts] penraw unsupported command %u\n", cmd);
+		return -EINVAL;
 	}
 	return len;
 }
@@ -1845,12 +1876,15 @@ static void nvt_health_check_func(struct work_struct *work)
 		nvt_diag.last_fault = jiffies;
 		if (nvt_health_bad < 2)
 			nvt_health_bad++;
-#if NVT_TOUCH_EXT_PROC && NVT_CUST_PROC_CMD
 		if (nvt_health_bad == 2) {
-			nvt_rek_schedule(100);
 			nvt_health_bad = 0;
-		}
+#if BOOT_UPDATE_FIRMWARE
+			if (nvt_begin_recovery_locked(NVT_RECOVERY_HEALTH))
+				nvt_queue_fw_update(0);
+#elif NVT_TOUCH_EXT_PROC && NVT_CUST_PROC_CMD
+			nvt_rek_schedule(100);
 #endif
+		}
 	}
 out:
 	mutex_unlock(&ts->lock);
@@ -2016,10 +2050,16 @@ static bool nvt_handle_fw_fault(uint8_t *point_data)
 	nvt_diag.wdt_frames++;
 	nvt_diag.last_fault = now;
 #if NVT_TOUCH_WDT_RECOVERY
-	/* Safe non-destructive recovery: reset MCU to idle without killing IRQ or burning flash */
+	/* WDT 0xFE means IC SRAM/MCU halted; reset to idle and reload SRAM. */
 	if (point_data[1] == 0xFE) {
 		nvt_sw_reset_idle();
 		nvt_clear_aci_error_flag();
+#if BOOT_UPDATE_FIRMWARE
+		if (nvt_begin_recovery_locked(NVT_RECOVERY_WDT)) {
+			nvt_queue_fw_update(0);
+			return true;
+		}
+#endif
 	}
 #if NVT_TOUCH_EXT_PROC && NVT_CUST_PROC_CMD
 	nvt_rek_schedule(100);
@@ -2156,8 +2196,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	nvt_diag.max_irq_lock_ms = max(nvt_diag.max_irq_lock_ms,
 				      jiffies_to_msecs(jiffies - lock_start));
 #if NVT_PM_WAIT_BUS_RESUME_COMPLETE
-	/* Allow wakeup gestures to process even if the device was in deep PM suspend */
-	if (ts->dev_pm_suspend && !bDoubleWakeupflag) {
+	/* Never issue SPI transfers while the SPI controller is PM-suspended. */
+	if (ts->dev_pm_suspend) {
 		nvt_diag.inactive_drops++;
 		goto XFER_ERROR;
 	}
@@ -2254,14 +2294,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		input_id = (uint8_t)(point_data[position + 0] >> 3);
 		if ((input_id == 0) || (input_id > ts->max_touch_num)) {
 			if ((point_data[position] & 0x07) == 0x01 ||
-			    (point_data[position] & 0x07) == 0x02) {
+			    (point_data[position] & 0x07) == 0x02 ||
+			    (point_data[position] & 0x07) == 0x06) {
 				nvt_diag.invalid_contacts++;
 				nvt_diag.last_fault = jiffies;
 			}
 			continue;
 		}
 
-		if (((point_data[position] & 0x07) == 0x01) || ((point_data[position] & 0x07) == 0x02)) {	//finger down (enter & moving)
+		if (((point_data[position] & 0x07) == 0x01) ||
+		    ((point_data[position] & 0x07) == 0x02) ||
+		    ((point_data[position] & 0x07) == 0x06)) {	//finger down (enter, moving & hold)
 			/* Touch activity permits passive health checks. */
 			nvt_health_activity = 1;
 #if NVT_TOUCH_ESD_PROTECT
@@ -2324,8 +2367,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			//printk("fzhtest after x = %04X     y=%04X   ", input_x,input_y);
 			//-peridot-867],fangzhihua.wt, 20240327, TP coord rotate 270 because camera rotated 90
 			input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, input_w);
-			//input_report_abs(ts->input_dev, ABS_MT_PRESSURE, input_p);
-			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, TOUCH_FORCE_NUM);
+			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, input_p);
 
 #if MT_PROTOCOL_B
 #else /* MT_PROTOCOL_B */
@@ -2433,27 +2475,31 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				// TBD: pen battery event report
 //+  fangzhihua.wt,20240429,add Lenove DDA patch
 				// ioctl-DAA Buffering pen raw data
-				frame_time = (u16)jiffies_to_msecs(jiffies);
-				ppen_info  = (struct lenovo_pen_info *)&pen_buffer[0];
-				ppen_info += pen_buffer_wp;
-				memset(ppen_info, 0, sizeof(struct lenovo_pen_info));
-				ppen_info->coords.status = 1;
-				ppen_info->coords.tool_type = DATA_TYPE_RAW;
-				ppen_info->coords.tilt_x = pen_tilt_x;
-				ppen_info->coords.tilt_y = pen_tilt_y;
-				ppen_info->coords.x = pen_x/10;
-				ppen_info->coords.y = pen_y/10;
-				ppen_info->coords.p = pen_pressure;
-				ppen_info->frame_no = pen_frame_no;
-				ppen_info->frame_t = frame_time;
-				ppen_info->data_type = DATA_TYPE_RAW;
-				pen_frame_no++;
-				if(MAX_IO_CONTROL_REPORT > pen_report_num) {    // Max count: MAX_IO_CONTROL_REPORT
-					pen_report_num++;
-				}
-				pen_buffer_wp++;
-				if(LENOVO_MAX_BUFFER == pen_buffer_wp) {
-					pen_buffer_wp = 0;
+				{
+					unsigned long pen_flags;
+
+					frame_time = (u16)jiffies_to_msecs(jiffies);
+					spin_lock_irqsave(&pen_buffer_lock, pen_flags);
+					ppen_info  = (struct lenovo_pen_info *)&pen_buffer[0];
+					ppen_info += pen_buffer_wp;
+					memset(ppen_info, 0, sizeof(struct lenovo_pen_info));
+					ppen_info->coords.status = 1;
+					ppen_info->coords.tool_type = DATA_TYPE_RAW;
+					ppen_info->coords.tilt_x = pen_tilt_x;
+					ppen_info->coords.tilt_y = pen_tilt_y;
+					ppen_info->coords.x = pen_x/10;
+					ppen_info->coords.y = pen_y/10;
+					ppen_info->coords.p = pen_pressure;
+					ppen_info->frame_no = pen_frame_no;
+					ppen_info->frame_t = frame_time;
+					ppen_info->data_type = DATA_TYPE_RAW;
+					pen_frame_no++;
+					if (MAX_IO_CONTROL_REPORT > pen_report_num)
+						pen_report_num++;
+					pen_buffer_wp++;
+					if (LENOVO_MAX_BUFFER == pen_buffer_wp)
+						pen_buffer_wp = 0;
+					spin_unlock_irqrestore(&pen_buffer_lock, pen_flags);
 				}
 //- fangzhihua.wt,20240429,add Lenove DDA patch
 				// NVT_LOG("pen_battery=%d\n", pen_battery);
@@ -2883,36 +2929,36 @@ static int nvt_cs_init_dts(struct nvt_ts_data *ts)
 
 	nt36532_spi_cs_low = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_SPI_CS_LOW);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_spi_cs_low)) {
+		ret = nt36532_spi_cs_low ? PTR_ERR(nt36532_spi_cs_low) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_SPI_CS_LOW, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_spi_cs_low = NULL;
 		goto err_pinctrl_failed;
 	}
 	nt36532_spi_cs_high = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_SPI_CS_HIGH);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_spi_cs_high)) {
+		ret = nt36532_spi_cs_high ? PTR_ERR(nt36532_spi_cs_high) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_SPI_CS_HIGH, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_spi_cs_high = NULL;
 		goto err_pinctrl_failed;
 	}
 
 	nt36532_int_active = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_INT_ACTIVE);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_int_active)) {
+		ret = nt36532_int_active ? PTR_ERR(nt36532_int_active) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_INT_ACTIVE, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_int_active = NULL;
 		goto err_pinctrl_failed;
 	}
 
 	nt36532_int_suspend = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_INT_SUSPEND);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_int_suspend)) {
+		ret = nt36532_int_suspend ? PTR_ERR(nt36532_int_suspend) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_INT_SUSPEND, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_int_suspend = NULL;
 		goto err_pinctrl_failed;
 	}
 
@@ -2941,10 +2987,10 @@ static int nvt_cs_init_dts(struct nvt_ts_data *ts)
 	}*/
 	nt36532_1p8v_en_low = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_1P8V_EN_LOW);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_1p8v_en_low)) {
+		ret = nt36532_1p8v_en_low ? PTR_ERR(nt36532_1p8v_en_low) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_1P8V_EN_LOW, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_1p8v_en_low = NULL;
 		goto err_pinctrl_failed;
 	}
 	/*nt36532_bias_n_en_high = pinctrl_lookup_state(
@@ -2957,10 +3003,10 @@ static int nvt_cs_init_dts(struct nvt_ts_data *ts)
 	}*/
 	nt36532_bias_n_en_low = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_BIASN_EN_LOW);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_bias_n_en_low)) {
+		ret = nt36532_bias_n_en_low ? PTR_ERR(nt36532_bias_n_en_low) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_BIASN_EN_LOW, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_bias_n_en_low = NULL;
 		goto err_pinctrl_failed;
 	}
 	/*nt36532_bias_p_en_high = pinctrl_lookup_state(
@@ -2973,10 +3019,10 @@ static int nvt_cs_init_dts(struct nvt_ts_data *ts)
 	}*/
 	nt36532_bias_p_en_low = pinctrl_lookup_state(
 				nt36532_pinctrl, PINCTRL_STATE_BIASP_EN_LOW);
-	if (IS_ERR_OR_NULL(nt36532_pinctrl)) {
-		ret = PTR_ERR(nt36532_pinctrl);
+	if (IS_ERR_OR_NULL(nt36532_bias_p_en_low)) {
+		ret = nt36532_bias_p_en_low ? PTR_ERR(nt36532_bias_p_en_low) : -ENOENT;
 		NVT_ERR("Failed to get pinctrl state:%s, r:%d",PINCTRL_STATE_BIASP_EN_LOW, ret);
-		nt36532_pinctrl = NULL;
+		nt36532_bias_p_en_low = NULL;
 		goto err_pinctrl_failed;
 	}
 /* -PERIDOT-12531,fangzhihua.wt,20240918,add to fix current is biger than that needed 1-2mA after screenoff then close keyboard */
@@ -3029,28 +3075,49 @@ void nvt_set_cs(u8 val)
 void hall_close_tp_poweroff(void)
 {
 	int err = 0;
-	if (nt36532_pinctrl) {
-		NVT_LOG(" start %s  \n", __func__);
-		err = pinctrl_select_state(nt36532_pinctrl, nt36532_1p8v_en_low);
-		if (err < 0) {
-			NVT_ERR("Failed to select nt36532_1p8v_en_low, ret:%d", err);
-		}
-		err = pinctrl_select_state(nt36532_pinctrl, nt36532_bias_n_en_low);
-		if (err < 0) {
-			NVT_ERR("Failed to select nt36532_bias_n_en_low, ret:%d", err);
-		}
-		err = pinctrl_select_state(nt36532_pinctrl, nt36532_bias_p_en_low);
-		if (err < 0) {
-			NVT_ERR("Failed to select nt36532_bias_p_en_low, ret:%d", err);
-		}
-		msleep(10);
-		err = pinctrl_select_state(nt36532_pinctrl, nt36532_spi_cs_low);
-		if (err < 0) {
-			NVT_ERR("Failed to select nt36532_spi_cs_low, ret:%d", err);
-		}
-		if (nt36532_ts_gpio_suspend()< 0)
-			NVT_LOG("Failed to select rst/eint suspend state");
+
+	if (!ts || !nt36532_pinctrl)
+		return;
+
+	mutex_lock(&ts->lock);
+	if (bTouchIsAwake) {
+		mutex_unlock(&ts->lock);
+		NVT_LOG("%s: touch is awake; skipping poweroff\n", __func__);
+		return;
 	}
+	nvt_irq_enable(false);
+#if WAKEUP_GESTURE
+	nvt_irq_wake_disable();
+#endif
+	nvt_invalidate_page_cache();
+	mutex_unlock(&ts->lock);
+
+	synchronize_irq(ts->client->irq);
+
+	NVT_LOG(" start %s  \n", __func__);
+	if (!IS_ERR_OR_NULL(nt36532_1p8v_en_low)) {
+		err = pinctrl_select_state(nt36532_pinctrl, nt36532_1p8v_en_low);
+		if (err < 0)
+			NVT_ERR("Failed to select nt36532_1p8v_en_low, ret:%d", err);
+	}
+	if (!IS_ERR_OR_NULL(nt36532_bias_n_en_low)) {
+		err = pinctrl_select_state(nt36532_pinctrl, nt36532_bias_n_en_low);
+		if (err < 0)
+			NVT_ERR("Failed to select nt36532_bias_n_en_low, ret:%d", err);
+	}
+	if (!IS_ERR_OR_NULL(nt36532_bias_p_en_low)) {
+		err = pinctrl_select_state(nt36532_pinctrl, nt36532_bias_p_en_low);
+		if (err < 0)
+			NVT_ERR("Failed to select nt36532_bias_p_en_low, ret:%d", err);
+	}
+	msleep(10);
+	if (!IS_ERR_OR_NULL(nt36532_spi_cs_low)) {
+		err = pinctrl_select_state(nt36532_pinctrl, nt36532_spi_cs_low);
+		if (err < 0)
+			NVT_ERR("Failed to select nt36532_spi_cs_low, ret:%d", err);
+	}
+	if (nt36532_ts_gpio_suspend() < 0)
+		NVT_LOG("Failed to select rst/eint suspend state");
 }
 /* -PERIDOT-12531,fangzhihua.wt,20240918,add to fix current is biger than that needed 1-2mA after screenoff then close keyboard */
 
@@ -3140,63 +3207,57 @@ static void nvt_charger_notify_work(struct work_struct *work)
 	ret = nvt_charger_usb_statte();
 	if (ret < 0)
 		NVT_ERR("get nvt_charger_usb_statte  error \n");
-	else{
+	else {
 		if ((usb_plug_old_status != ts->usb_plug_status) ||
-		    READ_ONCE(need_write_charger_state_flag))
-		{
-			if (ts->usb_plug_status == 0){
+		    READ_ONCE(need_write_charger_state_flag)) {
+			if (ts->usb_plug_status == 0) {
 				NVT_LOG("USB plug out");
 				ret = nvt_set_charger(USB_DETECT_OUT);
-			}else{
+			} else {
 				NVT_LOG("USB plug in");
 				ret = nvt_set_charger(USB_DETECT_IN);
-			};
+			}
 			if (ret) {
 				WRITE_ONCE(need_write_charger_state_flag, true);
 				NVT_ERR("charger mode pending: %d\n", ret);
+				if (READ_ONCE(bTouchIsAwake) && ts->nvt_charger_notify_wq)
+					mod_delayed_work(ts->nvt_charger_notify_wq,
+							 &ts->charger_notify_work,
+							 msecs_to_jiffies(1500));
 			} else {
+				WRITE_ONCE(need_write_charger_state_flag, false);
 #if NVT_TOUCH_EXT_PROC && NVT_CUST_PROC_CMD
 				nvt_rek_schedule(2500);
 #endif
 			}
-		};
-	}
-	if (READ_ONCE(bTouchIsAwake))
-		queue_delayed_work(ts->nvt_charger_notify_wq,
-				   &ts->charger_notify_work, msecs_to_jiffies(1500));
-	//NVT_LOG("nvt_charger_notify_work  end \n");
-}
-#if 0
-static int nvt_charger_notifier_callback(struct notifier_block *nb,unsigned long val, void *v)
-{
-	struct nvt_ts_data *ts = container_of(nb, struct nvt_ts_data, charger_notif);
-
-	NVT_ERR("nvt_charger_notifier_callback  step1 \n");
-
-	if (ts->fw_update_stat != 1)
-		return 0;
-
-	NVT_ERR("nvt_charger_notifier_callback  step2 \n");
-
-	psy = power_supply_get_by_name("primary_chg");
-	if (psy) {
-		ret = power_supply_get_property(psy,POWER_SUPPLY_PROP_USB_TYPE,&prop);// PRESENT  POWER_SUPPLY_PROP_ONLINE
-		if (ret < 0) {
-			NVT_ERR("Couldn't get POWER_SUPPLY_PROP_USB_TYPE rc=%d\n", ret);
-		} else {
-			if (prop.intval != ts->usb_plug_status) {
-				NVT_LOG("usb_plug_status = %d\n", prop.intval);
-				ts->usb_plug_status = prop.intval;
-				if (bTouchIsAwake && (ts->nvt_charger_notify_wq != NULL))
-						queue_work(ts->nvt_charger_notify_wq, &ts->charger_notify_work);
-			}
-			NVT_LOG("boot check usb_plug_status = %d\n", ts->usb_plug_status);
 		}
 	}
-	NVT_ERR("nvt_charger_notifier_callback  step4  	ts->usb_plug_status = %d\n",ts->usb_plug_status);
-	return 0;
+	/* Fallback polling only if event-driven power_supply notifier failed to register. */
+	if (!ts->charger_notif_registered && READ_ONCE(bTouchIsAwake) &&
+	    ts->nvt_charger_notify_wq)
+		mod_delayed_work(ts->nvt_charger_notify_wq,
+				 &ts->charger_notify_work, msecs_to_jiffies(1500));
 }
-#endif
+
+static int nvt_charger_notifier_callback(struct notifier_block *nb,
+					 unsigned long event, void *v)
+{
+	struct nvt_ts_data *data = container_of(nb, struct nvt_ts_data, charger_notif);
+	struct power_supply *psy = v;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc || !psy->desc->name)
+		return NOTIFY_OK;
+	if (strcmp(psy->desc->name, "primary_chg") != 0 &&
+	    strcmp(psy->desc->name, "usb") != 0)
+		return NOTIFY_OK;
+
+	if (READ_ONCE(bTouchIsAwake) && data->nvt_charger_notify_wq)
+		mod_delayed_work(data->nvt_charger_notify_wq,
+				 &data->charger_notify_work,
+				 msecs_to_jiffies(100));
+	return NOTIFY_OK;
+}
+
 void nvt_charger_init(void)
 {
 	int ret = 0;
@@ -3212,19 +3273,25 @@ void nvt_charger_init(void)
 		return;
 	}
 
+	ts->charger_notif.notifier_call = nvt_charger_notifier_callback;
+	ret = power_supply_reg_notifier(&ts->charger_notif);
 	if (ret) {
-		NVT_ERR("Unable to register charger_notifier: %d\n",ret);
+		NVT_ERR("Unable to register charger_notifier: %d (falling back to polling)\n", ret);
+		ts->charger_notif_registered = false;
+	} else {
+		ts->charger_notif_registered = true;
 	}
 
 	psy = power_supply_get_by_name("primary_chg");
 	if (psy) {
-		ret = power_supply_get_property(psy,POWER_SUPPLY_PROP_USB_TYPE,&prop);// PRESENT  POWER_SUPPLY_PROP_ONLINE
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &prop);
 		if (ret < 0) {
 			NVT_ERR("Couldn't get POWER_SUPPLY_PROP_USB_TYPE rc=%d\n", ret);
 		} else {
 			ts->usb_plug_status = prop.intval;
 			NVT_LOG("boot check usb_plug_status = %d\n", prop.intval);
 		}
+		power_supply_put(psy);
 	}
 	NVT_LOG("nvt_charger_init end \n");
 }
@@ -3337,23 +3404,23 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ts->client->bits_per_word = 8;
 	ts->client->mode = SPI_MODE_0;
 
+#ifdef CONFIG_MTK_SPI
+	/* old usage of MTK spi API */
+	memcpy(&ts->spi_ctrl, &spi_ctrdata, sizeof(struct mt_chip_conf));
+	ts->client->controller_data = (void *)&ts->spi_ctrl;
+#endif
+
+#ifdef CONFIG_SPI_MT65XX
+	/* new usage of MTK spi API */
+	memcpy(&ts->spi_ctrl, &spi_ctrdata, sizeof(struct mtk_chip_config));
+	ts->client->controller_data = (void *)&ts->spi_ctrl;
+#endif
+
 	ret = spi_setup(ts->client);
 	if (ret < 0) {
 		NVT_ERR("Failed to perform SPI setup\n");
 		goto err_spi_setup;
 	}
-
-#ifdef CONFIG_MTK_SPI
-    /* old usage of MTK spi API */
-    memcpy(&ts->spi_ctrl, &spi_ctrdata, sizeof(struct mt_chip_conf));
-    ts->client->controller_data = (void *)&ts->spi_ctrl;
-#endif
-
-#ifdef CONFIG_SPI_MT65XX
-    /* new usage of MTK spi API */
-    memcpy(&ts->spi_ctrl, &spi_ctrdata, sizeof(struct mtk_chip_config));
-    ts->client->controller_data = (void *)&ts->spi_ctrl;
-#endif
 
 	NVT_LOG("mode=%d, max_speed_hz=%d\n", ts->client->mode, ts->client->max_speed_hz);
 
@@ -3825,7 +3892,7 @@ static void nvt_ts_remove(struct spi_device *client)
 	NVT_LOG("Removing driver...\n");
 	mutex_lock(&ts->lock);
 	WRITE_ONCE(bTouchIsAwake, 0);
-	WRITE_ONCE(ts->fw_update_stat, 1);
+	WRITE_ONCE(ts->fw_update_stat, 0);
 #if NVT_CUST_PROC_CMD
 	WRITE_ONCE(nvt_restore_ready, false);
 #endif
@@ -3890,8 +3957,13 @@ static void nvt_ts_remove(struct spi_device *client)
 		destroy_workqueue(nvt_fwu_wq);
 		nvt_fwu_wq = NULL;
 	}
+	nvt_fw_cache_free();
 #endif
 //+peridot-2133,fangzhihua.wt ,change,20240419, fix for TP chanrging state
+	if (ts->charger_notif_registered) {
+		power_supply_unreg_notifier(&ts->charger_notif);
+		ts->charger_notif_registered = false;
+	}
   	if(ts->nvt_charger_notify_wq)
   	{
   		cancel_delayed_work_sync(&ts->charger_notify_work);
@@ -3944,7 +4016,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	NVT_LOG("Shutdown driver...\n");
 	mutex_lock(&ts->lock);
 	WRITE_ONCE(bTouchIsAwake, 0);
-	WRITE_ONCE(ts->fw_update_stat, 1);
+	WRITE_ONCE(ts->fw_update_stat, 0);
 #if NVT_CUST_PROC_CMD
 	WRITE_ONCE(nvt_restore_ready, false);
 #endif
@@ -4011,8 +4083,13 @@ static void nvt_ts_shutdown(struct spi_device *client)
 		destroy_workqueue(nvt_fwu_wq);
 		nvt_fwu_wq = NULL;
 	}
+	nvt_fw_cache_free();
 #endif
 //+peridot-2133,fangzhihua.wt ,change,20240419, fix for TP chanrging state
+	if (ts->charger_notif_registered) {
+		power_supply_unreg_notifier(&ts->charger_notif);
+		ts->charger_notif_registered = false;
+	}
   	if(ts->nvt_charger_notify_wq)
   	{
   		cancel_delayed_work_sync(&ts->charger_notify_work);
@@ -4049,10 +4126,12 @@ static int32_t __maybe_unused nvt_ts_suspend(struct device *dev)
 	}
 	/* Close command/recovery admission before draining workers without lock. */
 	WRITE_ONCE(bTouchIsAwake, 0);
-	WRITE_ONCE(ts->fw_update_stat, 1);
+	WRITE_ONCE(ts->fw_update_stat, 0);
 	nvt_irq_enable(false);
+	nvt_invalidate_page_cache();
 	nvt_reset_health_evidence();
 	mutex_unlock(&ts->lock);
+	synchronize_irq(ts->client->irq);
 #if NVT_TOUCH_EXT_PROC && NVT_CUST_PROC_CMD
 	nvt_rek_cancel();
 #endif
@@ -4171,7 +4250,9 @@ static int32_t __maybe_unused nvt_ts_resume(struct device *dev)
 #if WAKEUP_GESTURE
 	nvt_irq_wake_disable();
 #endif
+	nvt_invalidate_page_cache();
 	mutex_unlock(&ts->lock);
+	synchronize_irq(ts->client->irq);
 
 	NVT_LOG("%s,fzh...., hall_last_cover_state=%d   bDoubleWakeupflag=%d \n", __func__, hall_last_cover_state,bDoubleWakeupflag);
 
@@ -4227,8 +4308,8 @@ static int32_t __maybe_unused nvt_ts_resume(struct device *dev)
 	nvt_health_start();
 #if BOOT_UPDATE_FIRMWARE
 	/* Deep sleep loses the controller's volatile runtime image. The firmware
-	 * worker reloads SRAM and enables IRQ only after the IC is ready. */
-	nvt_queue_fw_update(200);
+	 * worker reloads SRAM from RAM cache and enables IRQ once ready. */
+	nvt_queue_fw_update(50);
 #else
 	ret = nvt_check_fw_reset_state(RESET_STATE_REK_FINISH);
 	if (!ret)
