@@ -149,6 +149,12 @@ def main() -> int:
         "mtk_emicen_get_rk_size": ("emi", ""),
         "mt_irq_dump_status": ("irq-dbg", ""),
         "dvfsrc_get_required_opp_peak_bw": ("mtk-dvfsrc", ""),
+        "hardwareinfo_set_prop": ("hardware_info", ""),
+        "mtk_disp_notifier_register": ("mtk_disp_notify", ""),
+        "mtk_disp_notifier_unregister": ("mtk_disp_notify", ""),
+        "set_boe_tp_wakeup_flag": ("panel-nt36532-dsi-vdo-boe", ""),
+        "set_tm_tp_wakeup_flag": ("panel-nt36532-dsi-vdo-tianma", ""),
+        "set_tm_paper_tp_wakeup_flag": ("panel-nt36532-dsi-vdo-tianma-paper", ""),
     }
 
     vb_added = 0

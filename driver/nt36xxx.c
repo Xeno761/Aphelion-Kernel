@@ -573,11 +573,11 @@ static inline int32_t spi_read_write(struct spi_device *client, uint8_t *buf, si
 		.len    = len,
 	};
 
-	memset(ts->xbuf, 0, len + DUMMY_BYTES);
 	memcpy(ts->xbuf, buf, len);
 
 	switch (rw) {
 		case NVTREAD:
+			memset(ts->xbuf + len, 0, DUMMY_BYTES);
 			t.tx_buf = ts->xbuf;
 			t.rx_buf = ts->rbuf;
 			t.len    = (len + DUMMY_BYTES);

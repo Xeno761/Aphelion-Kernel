@@ -8,9 +8,9 @@
 # pre-extracted vendor symbols in drivers/misc/aphelion_mtk/vendor_mt6897.symvers,
 # and stock ABI manifest in drivers/misc/aphelion_mtk/stock_mt6897_abi.json.
 #
-# Pass 1: Build base Image + Module.symvers with CONFIG_APHELION_NATIVE_MODS=y
+# Pass 1: Build base vmlinux + Module.symvers with CONFIG_APHELION_NATIVE_MODS=y
 #         and CONFIG_APHELION_NATIVE_MODS_DIR="" (empty table).
-# Pass 2: Compile the 5 source-built MT6897 modules out-of-tree against Pass 1,
+# Pass 2: Compile the 6 source-built MT6897 modules out-of-tree against Pass 1,
 #         audit against stock Lenovo 6.1.138 ABI (kCFI + consumed exports + import_ns),
 #         strip debug info, sign with the kernel build key, and zstd-19 compress.
 # Pass 3: Re-link vmlinux + Image (and optional Image.gz) with
@@ -46,7 +46,7 @@ done
 
 STAGE_DIR="${OUT}/native_mods"
 SYMVERS_DIR="${OUT}/vendor_symvers"
-TARGETS="cpufreq_sugov_ext,scheduler,ged,mali_kbase_mt6897_r44,mtk_fpsgo"
+TARGETS="cpufreq_sugov_ext,scheduler,ged,mali_kbase_mt6897_r44,mtk_fpsgo,nt36532"
 
 # Prefer explicit LLVM_BIN or system llvm-17 if clang is not already in PATH
 if [[ -z "${LLVM_BIN:-}" ]] && ! command -v clang >/dev/null 2>&1 && [[ -x /usr/lib/llvm-17/bin/clang ]]; then
@@ -81,7 +81,7 @@ if [[ "${SKIP_PASS1}" -eq 0 ]]; then
 		--enable CONFIG_APHELION_NATIVE_MODS \
 		--set-str CONFIG_APHELION_NATIVE_MODS_DIR ""
 	"${MAKE_COMMON[@]}" olddefconfig
-	"${MAKE_COMMON[@]}" Image modules
+	"${MAKE_COMMON[@]}" vmlinux modules
 fi
 
 if [[ ! -f "${OUT}/Module.symvers" ]]; then
@@ -99,9 +99,9 @@ if [[ -n "${CC_OVERRIDE}" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Pass 2: build 5 MT6897 replacement modules in dependency order
+# Pass 2: build 6 MT6897 replacement modules in dependency order
 # ---------------------------------------------------------------------------
-echo ">>> [Pass 2] Building 5 MT6897 native modules..."
+echo ">>> [Pass 2] Building 6 MT6897 native modules..."
 rm -rf "${STAGE_DIR}" "${SYMVERS_DIR}"
 mkdir -p "${STAGE_DIR}" "${SYMVERS_DIR}"
 
@@ -243,7 +243,7 @@ build_and_stage mali_kbase_mt6897_r44 "${MTK_SRC}/mali" "${SYMVERS_DIR}/cumulati
 	CONFIG_MTK_GPU_COMMON_DVFS_SUPPORT=y \
 	CONFIG_MTK_GPU_SWPM_SUPPORT=y \
 	CONFIG_MTK_TINYSYS_SSPM_SUPPORT=y \
-	EXTRA_CFLAGS="-D__ANDROID_COMMON_KERNEL__ -DCONFIG_MTK_GPUFREQ_V2=1 -DCONFIG_MTK_GPU_SWPM_SUPPORT=1 -DCONFIG_MTK_AEE_FEATURE=1 -DCONFIG_MTK_AEE_IPANIC=1 -DCONFIG_MTK_TINYSYS_SSPM_SUPPORT_MODULE=1 -DCONFIG_MTK_GPU_SUPPORT_MODULE=1 -DCONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM_MODULE=1 -DCONFIG_MTK_GZ_KREE=1"
+	EXTRA_CFLAGS="-D__ANDROID_COMMON_KERNEL__ -DCONFIG_MTK_GPUFREQ_V2=1 -DCONFIG_MTK_GPU_SWPM_SUPPORT=1 -DCONFIG_MTK_AEE_FEATURE=1 -DCONFIG_MTK_AEE_AED_MODULE=1 -DCONFIG_MTK_AEE_IPANIC=1 -DCONFIG_MTK_TINYSYS_SSPM_SUPPORT_MODULE=1 -DCONFIG_MTK_GPU_SUPPORT_MODULE=1 -DCONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM_MODULE=1 -DCONFIG_MTK_GZ_KREE=1"
 
 # 5. mtk_fpsgo.ko (depends on cpufreq_sugov_ext, scheduler, ged)
 build_and_stage mtk_fpsgo "${MTK_SRC}/fpsgo_v3" "${SYMVERS_DIR}/cumulative.symvers" \
@@ -259,6 +259,10 @@ build_and_stage mtk_fpsgo "${MTK_SRC}/fpsgo_v3" "${SYMVERS_DIR}/cumulative.symve
 	CONFIG_MTK_CM_MGR=m \
 	CONFIG_MTK_DVFSRC=m \
 	EXTRA_CFLAGS="-DCONFIG_MAX_NR_CPUS=8 -DCONFIG_NONLINEAR_FREQ_CTL=1 -DCONFIG_DEVICE_MODULES_DRM_MEDIATEK_MODULE=1 -DCONFIG_MTK_CM_MGR_MODULE=1 -DCONFIG_MTK_DVFSRC_MODULE=1 -DCONFIG_MTK_CORE_CTL_MODULE=1 -DCONFIG_MTK_CPUFREQ_SUGOV_EXT_MODULE=1 -DCONFIG_MTK_FPSGO_V3_MODULE=1 -DCONFIG_MTK_GEARLESS_SUPPORT=1 -DCONFIG_MTK_GPU_COMMON_DVFS_SUPPORT=1 -DCONFIG_MTK_GPU_SUPPORT_MODULE=1 -DCONFIG_MTK_OPP_CAP_INFO=1 -DCONFIG_MTK_OPP_MIN=1 -DCONFIG_MTK_SCHEDULER_MODULE=1 -DCONFIG_MTK_SCHED_FAST_LOAD_TRACKING=1 -DCONFIG_MTK_SCHED_GROUP_AWARE=1 -DCONFIG_MTK_SCHED_VIP_TASK=1 -DCONFIG_MTK_THERMAL_INTERFACE_MODULE=1"
+
+# 6. nt36532.ko (hardened Novatek NT36532 touchscreen driver from driver/)
+build_and_stage nt36532 "${SRCTREE}/driver" "${SYMVERS_DIR}/cumulative.symvers" \
+	CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI=m
 
 echo ">>> Staged native modules summary:"
 ls -lh "${STAGE_DIR}"/*.ko.zst

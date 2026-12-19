@@ -627,6 +627,48 @@
     },
     "name": "mtk_fpsgo"
   },
+  "nt36532": {
+    "all_exports_count": 6,
+    "consumed_exports": {
+      "bDoubleWakeupflag": [
+        "vendor_boot"
+      ],
+      "bTouchIsAwake": [
+        "vendor_boot"
+      ],
+      "hall_close_tp_poweroff": [
+        "vendor_boot"
+      ],
+      "hallup_to_enable": [
+        "vendor_boot"
+      ],
+      "nvt_set_charger": [
+        "vendor_boot"
+      ],
+      "nvt_set_cs": [
+        "vendor_boot"
+      ]
+    },
+    "depends": [
+      "hardware_info",
+      "mtk_disp_notify",
+      "panel-nt36532-dsi-vdo-boe",
+      "panel-nt36532-dsi-vdo-tianma",
+      "panel-nt36532-dsi-vdo-tianma-paper"
+    ],
+    "import_ns": [
+      "VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver"
+    ],
+    "kcfi": {
+      "Boot_Update_Firmware": "00000000b86001b6",
+      "delayed_work_timer_fn": "0000000091b4a83a",
+      "seq_lseek": "00000000e61887de",
+      "seq_read": "00000000e866e2f4",
+      "seq_release": "000000008f07ca55",
+      "ts_pen_mac_addr_uevent": "0000000046eb5118"
+    },
+    "name": "nt36532"
+  },
   "scheduler": {
     "all_exports_count": 145,
     "consumed_exports": {

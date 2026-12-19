@@ -49,10 +49,10 @@ static struct aphelion_native_mod aphelion_native_mods[] = {
 };
 
 static bool aphelion_native_enabled = true;
-/* Temporary bisection: cpufreq_sugov_ext + scheduler are proven clean;
- * enable ged + mtk_fpsgo next while keeping mali_kbase_mt6897_r44 excluded.
+/* All 6 MT6897 native modules enabled by default (override via
+ * aphelion.native_mods_exclude=... or aphelion.native_mods=0 on cmdline).
  */
-static char aphelion_native_exclude[256] = "mali_kbase_mt6897_r44";
+static char aphelion_native_exclude[256] = "";
 
 static int __init aphelion_native_setup(char *str)
 {
