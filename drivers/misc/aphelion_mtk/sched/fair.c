@@ -2529,7 +2529,7 @@ void mtk_sched_newidle_balance(void *data, struct rq *this_rq, struct rq_flags *
 	if (!cpu_active(this_cpu))
 		return;
 
-	now_ns = ktime_get_real_ns();
+	now_ns = ktime_get_ns();
 
 	if (now_ns < per_cpu(next_update_new_balance_time_ns, this_cpu))
 		return;

@@ -207,7 +207,7 @@ void set_dsu_target_freq(struct cpufreq_policy *policy)
 			continue;
 		}
 		cpu = cpumask_first(&pd_info->cpus);
-		if (pd_info->nr_cpus == 1 && gov_pd_info->nr_caps != 1) {
+		if (pd_info->nr_cpus == 1 && gov_pd_info->nr_cpus != 1) {
 			if (available_idle_cpu(cpu)) {
 				struct rq *rq = cpu_rq(cpu);
 				struct sugov_rq_data *sugov_data_ptr;
@@ -1730,7 +1730,7 @@ EXPORT_SYMBOL_GPL(get_sched_capacity_margin_dvfs);
 
 int set_target_margin(int gearid, int margin)
 {
-	if (gearid < 0 || gearid > pd_count)
+	if (gearid < 0 || gearid >= pd_count)
 		return -1;
 
 	if (margin < 0 || margin > 95)
@@ -1742,7 +1742,7 @@ EXPORT_SYMBOL_GPL(set_target_margin);
 
 int set_target_margin_low(int gearid, int margin)
 {
-	if (gearid < 0 || gearid > pd_count)
+	if (gearid < 0 || gearid >= pd_count)
 		return -1;
 
 	if (margin < 0 || margin > 95)
@@ -1772,7 +1772,7 @@ int set_turn_point_freq(int gearid, unsigned long freq)
 	int idx;
 	struct pd_capacity_info *pd_info;
 
-	if (gearid < 0 || gearid > pd_count)
+	if (gearid < 0 || gearid >= pd_count)
 		return -1;
 
 	if (freq == 0) {
@@ -1847,7 +1847,7 @@ EXPORT_SYMBOL_GPL(get_gear_max_active_ratio_cap);
 
 void set_target_active_ratio_pct(int gear_id, int val)
 {
-	am_target_active_ratio_cap[gear_id] = clamp_val(val, 1, 100) << SCHED_CAPACITY_SHIFT / 100;
+	am_target_active_ratio_cap[gear_id] = (clamp_val(val, 1, 100) << SCHED_CAPACITY_SHIFT) / 100;
 }
 EXPORT_SYMBOL_GPL(set_target_active_ratio_pct);
 
@@ -1941,6 +1941,8 @@ inline int update_cpu_active_ratio(int cpu_idx)
 	last_wall_time_stamp[cpu_idx] = wall_time_stamp;
 	duration_wind[cpu_idx] = duration;
 	duration_act[cpu_idx] = active_duration;
+	if (unlikely(!duration))
+		return 0;
 	return ((active_duration << SCHED_CAPACITY_SHIFT) / duration);
 }
 
@@ -2068,7 +2070,7 @@ inline void mtk_map_util_freq_adap_grp(void *data, unsigned long util,
 		WRITE_ONCE(adaptive_margin[gearid], util_scale);
 	pelt_util_with_margin = (util * READ_ONCE(adaptive_margin[gearid])) >> SCHED_CAPACITY_SHIFT;
 
-	util = max_t(int, pelt_util_with_margin, flt_util);
+	util = max_t(unsigned long, pelt_util_with_margin, flt_util);
 
 	*next_freq = pd_get_util_freq(cpu, util);
 
