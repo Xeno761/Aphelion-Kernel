@@ -997,11 +997,14 @@ int fpsgo_notify_frame_hint(int qudeq,
 	// FPSGO UX: bufid magic number.
 	vpPush->identifier = 5566;
 	vpPush->mode = dep_mode;
-	if (dep_mode && dep_num > 0) {
-		memcpy(vpPush->specific_name, dep_name, 1000);
+	if (dep_mode && dep_num > 0 && dep_name) {
+		strscpy(vpPush->specific_name, dep_name,
+			sizeof(vpPush->specific_name));
 		vpPush->num = dep_num;
-	} else
+	} else {
+		vpPush->specific_name[0] = '\0';
 		vpPush->num = 0;
+	}
 
 	fpsgo_queue_work(vpPush);
 
@@ -1041,8 +1044,15 @@ int fpsgo_notify_sbe_policy(int pid, char *name, unsigned long mask,
 	vpPush->pid = pid;
 	vpPush->mask = mask;
 	vpPush->qudeq_cmd = start;
-	memcpy(vpPush->name, name, 16);
-	memcpy(vpPush->specific_name, specific_name, 1000);
+	if (name)
+		strscpy(vpPush->name, name, sizeof(vpPush->name));
+	else
+		vpPush->name[0] = '\0';
+	if (specific_name)
+		strscpy(vpPush->specific_name, specific_name,
+			sizeof(vpPush->specific_name));
+	else
+		vpPush->specific_name[0] = '\0';
 	vpPush->num = num;
 	fpsgo_queue_work(vpPush);
 
@@ -1319,6 +1329,9 @@ static void fpsgo_cpu_frequency_cap_tracer(void *ignore, struct cpufreq_policy *
 	}
 
 	irq_log_store();
+
+	if (cpu >= nr_cpu_ids)
+		return;
 
 	capacity = get_curr_cap(cpu);
 

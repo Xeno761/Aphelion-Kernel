@@ -402,6 +402,7 @@ int flt_init_ekg(void)
 	}
 
 	pdev_temp = of_find_device_by_node(flt_node);
+	of_node_put(flt_node);
 	if (!pdev_temp) {
 		pr_info("failed to find pdev @ %s\n", __func__);
 		return -EINVAL;

@@ -1424,6 +1424,7 @@ static int init_sram_mapping(void)
 	}
 
 	pdev_temp = of_find_device_by_node(dvfs_node);
+	of_node_put(dvfs_node);
 	if (pdev_temp == NULL) {
 		pr_info("failed to find pdev @ %s\n", __func__);
 		return -EINVAL;

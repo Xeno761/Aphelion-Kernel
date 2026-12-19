@@ -2305,9 +2305,11 @@ GED_ERROR ged_kpi_system_init(void)
 	dvfs_prefence_node = of_find_compatible_node(NULL, NULL, "mediatek,gpu_prefence");
 	if (unlikely(!dvfs_prefence_node))
 		GED_LOGI("Failed to find dvfs_prefence_node");
-	else
+	else {
 		of_property_read_u32(dvfs_prefence_node, "dvfs-prefence-enable",
 							&g_ged_pre_fence_chk);
+		of_node_put(dvfs_prefence_node);
+	}
 
 	g_psWorkQueue =
 		alloc_ordered_workqueue("ged_kpi",

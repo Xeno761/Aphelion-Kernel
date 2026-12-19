@@ -38,18 +38,25 @@ static GED_ERROR gpu_slc_sysram_init(void)
 	of_property_read_u32(node, "slc-sysram-support", &g_sysram_support);
 	if (unlikely(!g_sysram_support)) {
 		GED_LOGI("[GPU_SLC]%s sysram not support", __func__);
+		of_node_put(node);
 		return GED_OK;
 	}
 
 	/* get sysram address from "reg" property then translate into a resource */
 	if (unlikely(of_address_to_resource(node, 0, &res))) {
 		GED_LOGE("[GPU_SLC]%s Cannot get physical memory addr", __func__);
+		of_node_put(node);
 		return GED_OK;
 	}
 	counter_pa = res.start;
 	counter_size = resource_size(&res);
 	/* Transfer physical addr to virtual addr */
 	counter_va = (phys_addr_t)(size_t)ioremap_wc(counter_pa, counter_size);
+	if (unlikely(!counter_va)) {
+		GED_LOGE("[GPU_SLC]%s Failed to map sysram", __func__);
+		of_node_put(node);
+		return GED_ERROR_FAIL;
+	}
 
 	g_counter_pa = counter_pa;
 	g_counter_va = counter_va;

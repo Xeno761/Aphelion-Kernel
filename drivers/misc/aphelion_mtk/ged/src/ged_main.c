@@ -561,6 +561,7 @@ GED_ERROR check_eb_config(void)
 			&g_ged_gpueb_support);
 		if (unlikely(ret))
 			GED_LOGE("fail to read gpueb-support (%d)", ret);
+		of_node_put(gpueb_node);
 	}
 
 	fdvfs_node = of_find_compatible_node(NULL, NULL, "mediatek,gpu_fdvfs");
@@ -578,6 +579,7 @@ GED_ERROR check_eb_config(void)
 				&g_ged_gpu_freq_notify_support);
 		if (unlikely(ret_temp))
 			GED_LOGE("fail to read gpu-freq-notify-support (%d)", ret_temp);
+		of_node_put(fdvfs_node);
 	}
 
 	if (g_ged_gpueb_support && g_ged_fdvfs_support)
@@ -607,6 +609,7 @@ GED_ERROR check_apo_policy(void)
 			&g_ged_apo_support);
 		if (unlikely(ret_temp))
 			GED_LOGE("fail to read APO policy (%d)", ret_temp);
+		of_node_put(app_node);
 	}
 
 	GED_LOGI("%s. APO policy support: %d",
@@ -631,6 +634,7 @@ GED_ERROR check_frame_base_optimize(void)
 			&g_ged_frame_base_optimize);
 		if (unlikely(ret_temp))
 			GED_LOGE("fail to read gpu-frame-base-optimize (%d)", ret_temp);
+		of_node_put(app_node);
 	}
 
 	GED_LOGE("%s. g_ged_frame_base_optimize: %d",

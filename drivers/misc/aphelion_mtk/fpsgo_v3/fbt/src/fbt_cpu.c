@@ -1217,7 +1217,7 @@ static int fbt_affinity_task(int affinity, int pid, int group, int llf_light,
 		ret = fbt_set_soft_affinity(pid, 1, prefer);
 		break;
 	case FPSGO_BAFFINITY_USERDEFINE:
-		if (!user_mask || group < 0 || group > mask_size)
+		if (!user_mask || group < 0 || group >= mask_size)
 			return -EINVAL;
 		if (spid_action == XGF_ADD_DEP_GROUPING_VIP)
 			cpu_mask = fbt_generate_user_cpu_mask(user_mask[FPSGO_GROUP_SECOND]);
@@ -1612,6 +1612,10 @@ int fbt_get_dep_list(struct render_info *thr)
 	if (thr->attr.gcc_enable_by_pid || thr->raw_runtime) {
 		count = fpsgo_fbt2xgf_get_dep_list(pid, MAX_DEP_NUM,
 			dep_new, thr->buffer_id);
+		if (count < 0)
+			count = 0;
+		else if (count > MAX_DEP_NUM)
+			count = MAX_DEP_NUM;
 	} else {
 		count = 0;
 	}

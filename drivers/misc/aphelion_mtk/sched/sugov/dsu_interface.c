@@ -45,6 +45,7 @@ int dsu_pwr_swpm_init(void)
 	}
 
 	pdev_temp = of_find_device_by_node(dev_node);
+	of_node_put(dev_node);
 	if (!pdev_temp) {
 		pr_info("failed to find cpuqos_v3 pdev @ %s\n", __func__);
 		return -EINVAL;
@@ -67,6 +68,7 @@ int dsu_pwr_swpm_init(void)
 	}
 
 	pdev_temp = of_find_device_by_node(dev_node);
+	of_node_put(dev_node);
 	if (!pdev_temp) {
 		pr_info("failed to find wl_info pdev @ %s\n", __func__);
 		return -EINVAL;
@@ -89,6 +91,7 @@ int dsu_pwr_swpm_init(void)
 	}
 
 	pdev_temp = of_find_device_by_node(dev_node);
+	of_node_put(dev_node);
 	if (!pdev_temp) {
 		pr_info("failed to find cpuhvfs pdev @ %s\n", __func__);
 		return -EINVAL;

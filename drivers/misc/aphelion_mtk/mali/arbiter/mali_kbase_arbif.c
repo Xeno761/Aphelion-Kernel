@@ -199,6 +199,7 @@ int kbase_arbif_init(struct kbase_device *kbdev)
 	}
 
 	pdev = of_find_device_by_node(arbiter_if_node);
+	of_node_put(arbiter_if_node);
 	if (!pdev) {
 		dev_err(kbdev->dev, "Failed to find arbiter_if device\n");
 		return -EPROBE_DEFER;

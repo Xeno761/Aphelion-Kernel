@@ -36,6 +36,7 @@ int init_sched_ctrl(void)
 		if (ret < 0)
 			pr_info("no share_buck err_code=%d %s\n", ret,  __func__);
 	}
+	of_node_put(eas_node);
 	switch(sched_ctrl) {
 	case EAS_5_5:
 		am_support = 0;

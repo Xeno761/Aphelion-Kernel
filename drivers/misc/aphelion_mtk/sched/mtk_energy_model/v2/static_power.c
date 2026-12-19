@@ -549,6 +549,7 @@ int check_curve_adj_support(struct device_node *dvfs_node)
 	curve_adj_node = of_parse_phandle(dvfs_node, "curve-adj-base", 0);
 	if (curve_adj_node) {
 		curve_adj_base = of_iomap(curve_adj_node, 0);
+		of_node_put(curve_adj_node);
 		if (!curve_adj_base) {
 			curve_adj_support = false;
 			return -ENODEV;
@@ -1076,6 +1077,7 @@ static int mtk_static_power_probe(struct platform_device *pdev)
 	pdev_temp = of_find_device_by_node(dvfs_node);
 	if (pdev_temp == NULL) {
 		pr_info("failed to find pdev @ %s\n", __func__);
+		of_node_put(dvfs_node);
 		return -EINVAL;
 	}
 
@@ -1084,6 +1086,7 @@ static int mtk_static_power_probe(struct platform_device *pdev)
 		usram_base = ioremap(usram_res->start, resource_size(usram_res));
 	else {
 		pr_info("%s can't get resource, ret: %d\n", __func__, err);
+		of_node_put(dvfs_node);
 		return -ENODEV;
 	}
 
@@ -1092,6 +1095,7 @@ static int mtk_static_power_probe(struct platform_device *pdev)
 		csram_base = ioremap(csram_res->start, resource_size(csram_res));
 	else {
 		pr_info("%s can't get resource, ret: %d\n", __func__, err);
+		of_node_put(dvfs_node);
 		return -ENODEV;
 	}
 
@@ -1101,10 +1105,12 @@ static int mtk_static_power_probe(struct platform_device *pdev)
 	else {
 		ret = -ENODEV;
 		pr_info("%s can't get EEM resource, ret: %d\n", __func__, ret);
+		of_node_put(dvfs_node);
 		goto error;
 	}
 
 	ret = check_curve_adj_support(dvfs_node);
+	of_node_put(dvfs_node);
 	if (ret)
 		pr_info("%s: Failed to check curve adj support: %d\n", __func__, ret);
 

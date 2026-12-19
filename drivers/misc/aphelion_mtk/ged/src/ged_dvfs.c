@@ -3725,6 +3725,7 @@ GED_ERROR ged_dvfs_system_init(void)
 		GED_LOGI("Success to find reduce_mips_dvfs_node");
 		of_property_read_u32(reduce_mips_dvfs_node, "reduce-mips-support",
 								&g_reduce_mips_support);
+		of_node_put(reduce_mips_dvfs_node);
 	}
 	/* set reduce mips support flag */
 	mips_support_flag = g_reduce_mips_support;
@@ -3745,6 +3746,7 @@ GED_ERROR ged_dvfs_system_init(void)
 							&gx_dvfs_loading_mode);
 		of_property_read_u32(dvfs_loading_mode_node, "dvfs-workload-mode",
 							&gx_dvfs_workload_mode);
+		of_node_put(dvfs_loading_mode_node);
 	}
 
 	async_dvfs_node = of_find_compatible_node(NULL, NULL, "mediatek,gpu_async_ratio");
@@ -3757,6 +3759,7 @@ GED_ERROR ged_dvfs_system_init(void)
 							&g_async_virtual_table_support);
 		of_property_read_u32(async_dvfs_node, "async-oppnum-low", &g_min_async_oppnum);
 		of_property_read_u32(async_dvfs_node, "async-oppnum-eachmask", &g_oppnum_eachmask);
+		of_node_put(async_dvfs_node);
 	}
 	// Find the largest oppidx whose stack freq does not repeat
 	g_async_id_threshold = get_max_oppidx_with_same_stack(ged_get_min_oppidx_real());

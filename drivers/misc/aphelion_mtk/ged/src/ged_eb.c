@@ -118,7 +118,8 @@ static void ged_eb_work_cb(struct work_struct *psWork)
 		GPUFDVFS_LOGI("(%d), cmd: %d wrong!!!\n", __LINE__, psEBEvent->cmd);
 	break;
 	}
-	psEBEvent->bUsed = false;
+	smp_wmb();
+	WRITE_ONCE(psEBEvent->bUsed, false);
 }
 
 /*
@@ -137,14 +138,16 @@ static int fast_dvfs_eb_event_handler(unsigned int id, void *prdata, void *data,
 	if (eb_notify_index >= MAX_EB_NOTIFY_CNT)
 		eb_notify_index = 0;
 
-	if (data != NULL && psEBEvent && psEBEvent->bUsed == false) {
+	if (data != NULL && g_psEBWorkQueue && psEBEvent &&
+	    READ_ONCE(psEBEvent->bUsed) == false) {
 		psEBEvent->freq_new = ((struct fastdvfs_event_data *)data)->u.set_para.arg[0];
 
 		/* irq cmd type (from gpueb) */
 		psEBEvent->cmd = ((struct fastdvfs_event_data *)data)->cmd;
 
 		/* get rate from EB */
-		psEBEvent->bUsed = true;
+		smp_wmb();
+		WRITE_ONCE(psEBEvent->bUsed, true);
 
 		INIT_WORK(&psEBEvent->sWork, ged_eb_work_cb);
 		queue_work(g_psEBWorkQueue, &psEBEvent->sWork);

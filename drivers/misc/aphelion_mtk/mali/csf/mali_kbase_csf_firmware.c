@@ -2430,6 +2430,7 @@ int kbase_csf_firmware_early_init(struct kbase_device *kbdev)
 		kbdev->csf.mcu_core_pwroff_dur_count = convert_dur_to_core_pwroff_count(
 				kbdev, gpu_glb_time * 1000, &modifier);
 		kbdev->csf.mcu_core_pwroff_dur_count_modifier = modifier;
+		of_node_put(node);
 	}
 	dev_info(
 			kbdev->dev,
@@ -2479,6 +2480,7 @@ int kbase_csf_firmware_late_init(struct kbase_device *kbdev)
 		else if (!of_property_read_u32(node, "firmware-idle-hysteresis-time-us",
 			&gpu_idle_time))
 			kbdev->csf.gpu_idle_hysteresis_ns = gpu_idle_time * 1000;
+		of_node_put(node);
 	}
 #endif /* CONFIG_MALI_MTK_IDLE_HYSTERESIS_TIME */
 

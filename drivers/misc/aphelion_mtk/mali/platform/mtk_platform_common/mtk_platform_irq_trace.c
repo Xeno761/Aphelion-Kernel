@@ -127,6 +127,7 @@ int mtk_debug_irq_trace_init(struct kbase_device *kbdev)
 				irq_monitor_override_threshold_ms = DEFAULT_IRQ_MONITOR_OVERRIDE_TH1_MS;
 			}
 		}
+		of_node_put(node);
 	}
 
 	return 0;

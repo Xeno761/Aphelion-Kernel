@@ -82,6 +82,7 @@ static void check_sysram_support(void)
 		of_property_read_u32(gpu_qos_node, "qos-sysram-support", &g_qos_sysram_support);
 		if (!g_qos_sysram_support)
 			GED_LOGI("[GPU_QOS] sysram not support");
+		of_node_put(gpu_qos_node);
 	}
 	GED_LOGI("[GPU_QOS] sysram support: %d", g_qos_sysram_support);
 }

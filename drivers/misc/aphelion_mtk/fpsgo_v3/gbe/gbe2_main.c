@@ -89,6 +89,7 @@ static int check_dep_run_and_update(struct gbe_boost_unit *iter)
 	int ret = 0;
 	struct task_struct *p;
 	unsigned long long cur_ts_ns = ktime_to_ns(ktime_get());
+	unsigned long long delta_ts_ns = 0;
 	char dep_str[MAIN_LOG_SIZE] = {"\0"};
 	char temp[MAIN_LOG_SIZE] = {"\0"};
 	unsigned long long new_runtime = 0;
@@ -96,6 +97,9 @@ static int check_dep_run_and_update(struct gbe_boost_unit *iter)
 
 	if (!gbe_enable)
 		return ret;
+
+	if (cur_ts_ns > iter->runtime_ts_ns)
+		delta_ts_ns = cur_ts_ns - iter->runtime_ts_ns;
 
 	for (i = 0; i < iter->dep_num; i++) {
 		rcu_read_lock();
@@ -111,14 +115,18 @@ static int check_dep_run_and_update(struct gbe_boost_unit *iter)
 			new_runtime = fpsgo_task_sched_runtime(p);
 			put_task_struct(p);
 
-			iter->dep[i].loading =
+			if (delta_ts_ns) {
+				iter->dep[i].loading =
 #if BITS_PER_LONG == 32
-				div_u64((new_runtime - iter->dep[i].runtime) * 100,
-				(cur_ts_ns - iter->runtime_ts_ns));
+					div_u64((new_runtime - iter->dep[i].runtime) * 100,
+					delta_ts_ns);
 #else
-				(new_runtime - iter->dep[i].runtime) * 100
-				/ (cur_ts_ns - iter->runtime_ts_ns);
+					(new_runtime - iter->dep[i].runtime) * 100
+					/ delta_ts_ns;
 #endif
+			} else {
+				iter->dep[i].loading = 0;
+			}
 			iter->dep[i].runtime = new_runtime;
 		}
 	}

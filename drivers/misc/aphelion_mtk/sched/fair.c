@@ -464,6 +464,7 @@ int init_share_buck(void)
 		if (ret < 0)
 			pr_info("no share_buck err_code=%d %s\n", ret,  __func__);
 	}
+	of_node_put(eas_node);
 
 	share_buck.cpus = get_gear_cpumask(share_buck.gear_idx);
 

@@ -173,6 +173,7 @@ GED_ERROR ged_gpufreq_init(void)
 						i, g_async_ratio_low[i]);
 			}
 		}
+		of_node_put(async_dvfs_node);
 	}
 
 	if (g_max_core_num > 0) {
@@ -391,7 +392,9 @@ unsigned int ged_get_freq_by_idx(int oppidx)
 		return 0;
 
 	if (is_dcs_enable() && g_virtual_table) {
-		if (unlikely(oppidx >= g_virtual_oppnum && g_virtual_oppnum > 0))
+		if (unlikely(g_virtual_oppnum <= 0))
+			return 0;
+		if (unlikely(oppidx >= g_virtual_oppnum))
 			oppidx = g_virtual_oppnum - 1;
 		return g_virtual_table[oppidx].freq;
 	}
@@ -410,8 +413,13 @@ int ged_get_sc_freq_by_virt_opp(int oppidx)
 	if (oppidx < 0)
 		return 0;
 
-	if (is_dcs_enable() && g_virtual_async_table)
+	if (is_dcs_enable() && g_virtual_async_table) {
+		if (unlikely(g_virtual_async_oppnum <= 0))
+			return 0;
+		if (unlikely(oppidx >= g_virtual_async_oppnum))
+			oppidx = g_virtual_async_oppnum - 1;
 		return g_virtual_async_table[oppidx].scFreq;
+	}
 
 	return ged_get_freq_by_idx(oppidx);
 }
@@ -422,11 +430,21 @@ int ged_get_top_freq_by_virt_opp(int oppidx)
 	if (oppidx < 0)
 		return 0;
 
-	if (is_dcs_enable() && g_virtual_async_table)
+	if (is_dcs_enable() && g_virtual_async_table) {
+		if (unlikely(g_virtual_async_oppnum <= 0))
+			return 0;
+		if (unlikely(oppidx >= g_virtual_async_oppnum))
+			oppidx = g_virtual_async_oppnum - 1;
 		return g_virtual_async_table[oppidx].topFreq;
+	}
 
-	if (is_dcs_enable() && g_virtual_top_table)
+	if (is_dcs_enable() && g_virtual_top_table) {
+		if (unlikely(g_virtual_oppnum <= 0))
+			return 0;
+		if (unlikely(oppidx >= g_virtual_oppnum))
+			oppidx = g_virtual_oppnum - 1;
 		return g_virtual_top_table[oppidx].freq;
+	}
 
 	return gpufreq_get_freq_by_idx(TARGET_GPU, oppidx);
 }
@@ -642,7 +660,7 @@ int ged_get_oppidx_by_freq(unsigned int freq)
 	if (g_working_table == NULL)
 		return gpufreq_get_oppidx_by_freq(TARGET_DEFAULT, freq);
 
-	if (is_dcs_enable() && g_virtual_table) {
+	if (is_dcs_enable() && g_virtual_table && g_virtual_oppnum > 0) {
 		for (i = g_min_virtual_oppidx; i >= g_max_working_oppidx; i--) {
 			if (g_virtual_table[i].freq >= freq)
 				break;
@@ -664,7 +682,13 @@ int ged_get_oppidx_by_stack_freq(unsigned int freq)
 	if (!g_async_virtual_table_support || !g_virtual_async_table)
 		return ged_get_oppidx_by_freq(freq);
 
-	for (i = ged_get_min_oppidx(); i >= g_max_working_oppidx; i--) {
+	if (unlikely(g_virtual_async_oppnum <= 0))
+		return ged_get_oppidx_by_freq(freq);
+
+	i = ged_get_min_oppidx();
+	if (i >= g_virtual_async_oppnum)
+		i = g_virtual_async_oppnum - 1;
+	for (; i >= g_max_working_oppidx; i--) {
 		if (g_virtual_async_table[i].scFreq >= freq)
 			break;
 	}
@@ -889,7 +913,8 @@ int ged_gpufreq_dual_commit(int gpu_oppidx, int stack_oppidx, int commit_type, i
 		gpu_oppidx = g_min_working_oppidx - (g_min_virtual_oppidx - gpu_oppidx);
 
 	// replace virtual opp with real opp if g_async_virtual_table_support
-	if (g_async_virtual_table_support && g_virtual_async_table) {
+	if (g_async_virtual_table_support && g_virtual_async_table &&
+			stack_oppidx < g_virtual_async_oppnum) {
 		oppidx_tar = g_virtual_async_table[stack_oppidx].scRealOpp;
 		gpu_oppidx = g_virtual_async_table[stack_oppidx].topRealOpp;
 	}

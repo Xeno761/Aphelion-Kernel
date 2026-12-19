@@ -462,6 +462,7 @@ int mtk_logbuffer_init(struct kbase_device *kbdev)
 				rmem_remaining_size = (phys_addr_t)rmem->size;
 			}
 		}
+		of_node_put(rmem_node);
 	}
 
 	dev_info(kbdev->dev, "@%s: Reserved memory region: phys=0x%llx size=0x%llx virt=0x%llx",

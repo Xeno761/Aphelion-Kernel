@@ -98,6 +98,7 @@ GED_ERROR ged_dcs_init_platform_info(void)
 
 	of_property_read_u32(dcs_node, "dcs-policy-support", &g_dcs_support);
 	of_property_read_u32(dcs_node, "virtual-opp-support", &g_dcs_opp_setting);
+	of_node_put(dcs_node);
 
 	opp_setting = g_dcs_opp_setting;
 

@@ -338,7 +338,7 @@ int fbt_set_affinity(pid_t pid, unsigned int prefer_type)
 {
 	int ret = 0;
 
-	if (!mask_done) {
+	if (!mask_done || prefer_type >= FPSGO_PREFER_TOTAL) {
 		ret = -100;
 		goto out;
 	}
@@ -359,7 +359,7 @@ int fbt_set_soft_affinity(int pid, int set, unsigned int prefer_type)
 {
 	int ret = 0;
 
-	if (!mask_done) {
+	if (!mask_done || prefer_type >= FPSGO_PREFER_TOTAL) {
 		ret = -100;
 		goto out;
 	}
