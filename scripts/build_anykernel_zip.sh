@@ -236,6 +236,8 @@ PAYLOAD="${WORKDIR}/payload"
 mkdir -p "${PAYLOAD}/META-INF/com/google/android" "${PAYLOAD}/tools"
 install -m 0755 "$AK3_DIR_RESOLVED/META-INF/com/google/android/update-binary" \
   "${PAYLOAD}/META-INF/com/google/android/update-binary"
+# Suppress upstream osm0sis header so the AphelionKernel banner displays first.
+sed -i '/AnyKernel3 by osm0sis/d' "${PAYLOAD}/META-INF/com/google/android/update-binary"
 install -m 0644 "$AK3_DIR_RESOLVED/META-INF/com/google/android/updater-script" \
   "${PAYLOAD}/META-INF/com/google/android/updater-script"
 for tool in ak3-core.sh busybox fec httools_static lptools_static magiskboot magiskpolicy snapshotupdater_static; do
