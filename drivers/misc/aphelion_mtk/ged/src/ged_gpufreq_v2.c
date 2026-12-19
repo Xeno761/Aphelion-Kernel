@@ -185,13 +185,15 @@ GED_ERROR ged_gpufreq_init(void)
 	g_mask_table = kcalloc(g_avail_mask_num,
 					sizeof(struct gpufreq_core_mask_info), GFP_KERNEL);
 
-	for (i = 0; i < g_avail_mask_num; i++)
-		*(g_mask_table + i) = *(core_mask_table + i);
-
 	if (!core_mask_table || !g_mask_table) {
 		GED_LOGE("%s: Failed to init core mask table", __func__);
+		kfree(g_mask_table);
+		g_mask_table = NULL;
 		return GED_OK;
 	}
+
+	for (i = 0; i < g_avail_mask_num; i++)
+		*(g_mask_table + i) = *(core_mask_table + i);
 
 	for (i = 0; i < g_avail_mask_num; i++) {
 		GED_LOGD("[%02d*] MC0%d : 0x%llX",
@@ -302,6 +304,8 @@ GED_ERROR ged_gpufreq_init(void)
 		for (i = 0; i < g_working_oppnum; i++)
 			*(g_virtual_top_table + i) = *(opp_top_table + i);
 
+		min_freq = gpufreq_get_freq_by_idx(TARGET_DEFAULT, g_min_working_oppidx);
+
 		/* construct virtual opp from real freq and core num */
 		for (i = g_working_oppnum ; i < g_virtual_oppnum; i++) {
 			j = (i - g_working_oppnum) / g_oppnum_eachmask + 1;
@@ -386,8 +390,11 @@ unsigned int ged_get_freq_by_idx(int oppidx)
 	if (oppidx < 0)
 		return 0;
 
-	if (is_dcs_enable() && g_virtual_table)
+	if (is_dcs_enable() && g_virtual_table) {
+		if (unlikely(oppidx >= g_virtual_oppnum && g_virtual_oppnum > 0))
+			oppidx = g_virtual_oppnum - 1;
 		return g_virtual_table[oppidx].freq;
+	}
 
 	if (g_working_table == NULL)
 		return gpufreq_get_freq_by_idx(TARGET_DEFAULT, oppidx);

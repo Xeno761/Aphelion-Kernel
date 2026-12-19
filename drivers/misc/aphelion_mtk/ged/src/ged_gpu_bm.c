@@ -57,9 +57,9 @@ static void __iomem *_gpu_bm_of_ioremap(void)
 	else {
 		mapped_addr = of_iomap(node, 0);
 		GED_LOGI("[GPU_QOS]mapped_addr: %p", mapped_addr);
-		of_node_put(node);
 		/* get sysram address from "reg" property then translate into a resource */
 		ret = of_address_to_resource(node, 0, &res);
+		of_node_put(node);
 		rec_phys_addr = res.start;
 		if (ret)
 			GED_LOGE("[GPU_QOS]Cannot get physical memory addr");

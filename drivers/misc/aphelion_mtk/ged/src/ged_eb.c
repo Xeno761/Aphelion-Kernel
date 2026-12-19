@@ -612,7 +612,7 @@ int mtk_gpueb_sysram_batch_read(int max_read_count,
 		curr_str_len = 0;
 		avg_freq = 0;
 		for (index_freq = 0 ; index_freq < max_read_count &&
-			curr_str_len <= batch_str_size; index_freq++) {
+			curr_str_len < batch_str_size; index_freq++) {
 			read_freq = (__raw_readl(mtk_gpueb_dvfs_sysram_base_addr +
 				SYSRAM_GPU_CURR_FREQ + (index_freq<<2)));
 
@@ -621,8 +621,11 @@ int mtk_gpueb_sysram_batch_read(int max_read_count,
 				if (frequency1 <= ged_get_max_freq_in_opp()) {
 					value_cnt++;
 					avg_freq += frequency1;
-					curr_str_len += scnprintf(batch_string + curr_str_len,
-						batch_str_size, "|%d", frequency1);
+					if (curr_str_len < batch_str_size)
+						curr_str_len += scnprintf(
+							batch_string + curr_str_len,
+							batch_str_size - curr_str_len,
+							"|%d", frequency1);
 				}
 
 				frequency2 = ((read_freq)&0x0000ffff);
@@ -630,9 +633,11 @@ int mtk_gpueb_sysram_batch_read(int max_read_count,
 					if (frequency2 <= ged_get_max_freq_in_opp()) {
 						value_cnt++;
 						avg_freq += frequency2;
-						curr_str_len +=
-							scnprintf(batch_string + curr_str_len,
-							batch_str_size, "|%d", frequency2);
+						if (curr_str_len < batch_str_size)
+							curr_str_len += scnprintf(
+								batch_string + curr_str_len,
+								batch_str_size - curr_str_len,
+								"|%d", frequency2);
 					}
 				} else {
 					// Reset the rest data
@@ -667,8 +672,9 @@ int mtk_gpueb_sysram_batch_read(int max_read_count,
 			avg_freq /= value_cnt;
 		else {
 			avg_freq = ged_get_cur_freq()/1000;
-			curr_str_len += scnprintf(batch_string + curr_str_len,
-					batch_str_size, "|%d", avg_freq);
+			if (curr_str_len < batch_str_size)
+				curr_str_len += scnprintf(batch_string + curr_str_len,
+					batch_str_size - curr_str_len, "|%d", avg_freq);
 		}
 
 		return avg_freq;
