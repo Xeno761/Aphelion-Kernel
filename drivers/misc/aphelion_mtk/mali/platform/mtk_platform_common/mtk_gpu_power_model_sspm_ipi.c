@@ -39,12 +39,17 @@ void gpu_send_enable_ipi(unsigned int type, unsigned int enable)
 	int ret = 0;
 	struct gpu_pm_ipi_cmds ipi_cmd;
 	if (!ipi_register_flag) {
-		pr_info("ipi_register_flag fail");
+		pr_info("ipi_register_flag fail\n");
+		return;
 	}
 
 	ipi_cmd.cmd = type;
 	ipi_cmd.power_statue= enable;
 #ifdef CONFIG_MALI_SCMI_ENABLE
+	if (!_tinfo || !_tinfo->ph) {
+		pr_info("gpu_send_enable_ipi: scmi info not ready\n");
+		return;
+	}
 	ret = scmi_tinysys_common_set(_tinfo->ph, gpu_pm_id,
 			ipi_cmd.cmd, ipi_cmd.power_statue, 0, 0, 0);
 #endif

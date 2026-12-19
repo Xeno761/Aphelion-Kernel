@@ -230,7 +230,7 @@ static irqreturn_t kbase_gpu_irq_handler(int irq, void *data)
 	struct kbase_device *kbdev = kbase_untag(data);
 	u32 val;
 #if IS_ENABLED(CONFIG_MALI_MTK_GPU_FREQUENCY_TRACE)
-	{
+	if (trace_gpu_frequency_enabled()) {
 		static unsigned int last_gpufreq = 0;
 		static int count_gpu_freq_trace = 0;
 		unsigned int cur_gpufreq = 0;
