@@ -1762,10 +1762,6 @@ static void fpsgo_check_adpf_render_status(void)
 			rbn = rb_next(rbn);
 			fpsgo_thread_unlock(&iter->thr_mlock);
 		} else {
-			rb_erase(rbn, &render_pid_tree);
-			total_render_info_num--;
-			fpsgo_fstb2other_info_update(iter->pid,
-				iter->buffer_id, FPSGO_DELETE, 0, 0, 0, 0);
 			local_tgid = iter->tgid;
 			local_rtid = iter->pid;
 			local_bufID = iter->buffer_id;

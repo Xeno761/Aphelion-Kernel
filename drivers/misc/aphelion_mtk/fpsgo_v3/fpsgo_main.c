@@ -1309,8 +1309,10 @@ static void fpsgo_cpu_frequency_cap_tracer(void *ignore, struct cpufreq_policy *
 		if (!cpus_policy)
 			break;
 		cpu = cpumask_first(cpus_policy->related_cpus);
-		if (cpu == cpu_id)
+		if (cpu == cpu_id) {
+			cpufreq_cpu_put(cpus_policy);
 			break;
+		}
 		cpu = cpumask_last(cpus_policy->related_cpus);
 		cluster++;
 		cpufreq_cpu_put(cpus_policy);

@@ -1249,13 +1249,16 @@ static int fbt_set_task_sched_policy(int pid, int prio, int *ori_rtprio)
 	policy = policy | SCHED_RESET_ON_FORK;
 	rcu_read_lock();
 	tsk = find_task_by_vpid(pid);
-	if (tsk) {
+	if (tsk)
 		get_task_struct(tsk);
+	rcu_read_unlock();
+
+	if (tsk) {
 		if (ori_rtprio)
 			*ori_rtprio = rt_task(tsk) ? tsk->rt_priority : 0;
 		if (!prio && !rt_task(tsk)) {
 			put_task_struct(tsk);
-			goto unlock;
+			return ret;
 		}
 		ret = sched_setscheduler(tsk, policy, &param);
 		put_task_struct(tsk);
@@ -1266,8 +1269,6 @@ static int fbt_set_task_sched_policy(int pid, int prio, int *ori_rtprio)
 			fpsgo_systrace_c_fbt_debug(pid, 0, 0, "set_RTpolicy_fail");
 		}
 	}
-unlock:
-	rcu_read_unlock();
 	return ret;
 }
 
