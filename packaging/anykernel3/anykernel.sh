@@ -4,7 +4,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Aphelion Kernel (kernel-only boot image replacement)
+kernel.string=Aphelion Kernel by XenoOP (MT6897 Native Stack)
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -31,5 +31,33 @@ PATCH_VBMETA_FLAG=auto;
 
 . tools/ak3-core.sh;
 
+ui_print " ";
+ui_print "==========================================";
+ui_print "    _    ____  _   _ _____ _     ___ ___  _   _ ";
+ui_print "   / \\  |  _ \\| | | | ____| |   |_ _/ _ \\| \\ | |";
+ui_print "  / _ \\ | |_) | |_| |  _| | |    | | | | |  \\| |";
+ui_print " / ___ \\|  __/|  _  | |___| |___ | | |_| | |\\  |";
+ui_print "/_/   \\_\\_|   |_| |_|_____|_____|___\\___/|_| \\_|";
+ui_print " ";
+ui_print "           K E R N E L   b y   X e n o O P";
+ui_print "==========================================";
+ui_print " Target  : Lenovo Idea Tab Pro 12.7 (MT6897)";
+ui_print " Native  : sugov | sched | ged | mali | fpsgo | nt36532";
+ui_print " Mode    : Boot-only (stock vendor preserved)";
+ui_print "==========================================";
+ui_print " ";
+ui_print ">>> Unpacking stock boot image...";
+
 split_boot;
+
+ui_print ">>> Flashing Aphelion Kernel into boot...";
+
 flash_boot;
+
+ui_print " ";
+ui_print "==========================================";
+ui_print "  [OK] APHELION KERNEL FLASHED CLEANLY!";
+ui_print "  >>> Unleashed by XenoOP <<<";
+ui_print "  Reboot and enjoy the speed.";
+ui_print "==========================================";
+ui_print " ";

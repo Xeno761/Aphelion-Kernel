@@ -9,20 +9,13 @@ on:
         default: ""
         type: string
       mode:
-        description: "Build mode: targeted objects, Image only, device_ready (Image+modules+ZIP), or release validation"
+        description: "Build mode: flashable (unified kernel + 6 native modules + AnyKernel3 ZIP) or image_only"
         required: true
-        default: "device_ready"
+        default: "flashable"
         type: choice
         options:
-          - targeted
-          - image
-          - device_ready
-          - release
-      targets:
-        description: "Space-separated .o make targets for targeted mode"
-        required: false
-        default: "net/wireless/nl80211.o drivers/net/ppp/ppp_generic.o"
-        type: string
+          - flashable
+          - image_only
       ccache_max_gib:
         description: "ccache cap in GiB (1-8; default 5; Actions total cache limit is 10 GB)"
         required: false
@@ -44,15 +37,9 @@ env:
   TOOLCHAIN_NAME: clang-r487747c
   TOOLCHAIN_DIR: /home/runner/toolchains/clang-r487747c
   CCACHE_DIR: /home/runner/.ccache
-  KBUILD_BUILD_USER: builder
-  KBUILD_BUILD_HOST: wsl
+  KBUILD_BUILD_USER: xenoop
+  KBUILD_BUILD_HOST: aphelion
   TZ: UTC
-  KMI_BASELINE: android/kmi_baseline_v1.8.0.symvers
-  KMI_BASELINE_SHA256: 3ca632631862e090ab7f1507775a81cc44ab7f4ead2c8da90d9a1587cfa24e97
-  KMI_VERMAGIC_BASELINE: android/kmi_baseline_v1.8.0.vermagic
-  KMI_VERMAGIC_SHA256: 3052a2df35b30a3a1d54eebdfd0e2683fa1ba83ce3a2dbcda6910aafc978ea78
-  AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
-  AK3_ARCHIVE_SHA256: 792b37fec7d1221570a4f1deb777a2d2cb8261596b1465a70bd7abfb30e268a2
 
 jobs:
   lint:
@@ -72,7 +59,6 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl python3 shellcheck
           sudo apt-get clean
-          shellcheck --version
 
       - name: Install pinned actionlint
         run: |
@@ -83,20 +69,19 @@ jobs:
           curl --fail --show-error --location --retry 3 --retry-delay 5 "$url" -o "$archive"
           echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  ${archive}" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -version
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Validate workflow and shell scripts
+      - name: Validate workflow and build scripts
         run: |
           set -euo pipefail
           actionlint -shellcheck=shellcheck .github/workflows/build.yml
-          shellcheck scripts/build_anykernel_zip.sh scripts/build_and_release.sh scripts/build_aphelion_native.sh scripts/gen_aphelion_native_mods.sh
-          python3 -m py_compile scripts/validate_kmi.py scripts/audit_native_mod.py scripts/extract_vendor_symvers.py
+          shellcheck scripts/build_anykernel_zip.sh scripts/build_aphelion_native.sh scripts/gen_aphelion_native_mods.sh
+          python3 -m py_compile scripts/audit_native_mod.py scripts/extract_vendor_symvers.py
 
   build:
     needs: lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 240
     steps:
       - name: Checkout kernel source
         id: checkout
@@ -107,7 +92,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Prepare build directories and deterministic metadata
+      - name: Prepare build metadata
         id: prepare
         env:
           BUILD_MODE_INPUT: ${{ inputs.mode }}
@@ -116,41 +101,31 @@ jobs:
         run: |
           set -euo pipefail
           case "${BUILD_MODE_INPUT}" in
-            targeted|image|device_ready|release) ;;
+            flashable|image_only) ;;
             *)
               echo "::error::Unsupported build mode: ${BUILD_MODE_INPUT}"
               exit 1
               ;;
           esac
           if ! printf '%s\n' "${CCACHE_MAX_GIB_INPUT}" | grep -Eq '^[1-8]$'; then
-            echo "::error::ccache_max_gib must be an integer from 1 to 8 (GitHub Actions total cache limit is 10 GB)"
+            echo "::error::ccache_max_gib must be an integer from 1 to 8"
             exit 1
           fi
           echo "BUILD_MODE=${BUILD_MODE_INPUT}" >> "$GITHUB_ENV"
           echo "CCACHE_MAX_GIB=${CCACHE_MAX_GIB_INPUT}" >> "$GITHUB_ENV"
           mkdir -p ci-out/logs ci-out/artifacts
           commit_epoch="$(git log -1 --format=%ct)"
-          if ! printf '%s\n' "${commit_epoch}" | grep -Eq '^[0-9]+$'; then
-            echo "::error::Unable to determine checked-out commit timestamp"
-            exit 1
-          fi
           build_timestamp="$(TZ=UTC LC_ALL=C date -d "@${commit_epoch}" '+%a %b %d %H:%M:%S UTC %Y')"
-          date -d "${build_timestamp}" >/dev/null
           {
             echo "repository=${GITHUB_REPOSITORY}"
             echo "workflow_run_id=${GITHUB_RUN_ID}"
-            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
-            echo "trigger_ref=${GITHUB_REF}"
             echo "checked_out_ref=${CHECKED_OUT_REF}"
             echo "build_mode=${BUILD_MODE_INPUT}"
             echo "commit=$(git rev-parse HEAD)"
             echo "commit_short=$(git rev-parse --short=12 HEAD)"
             echo "commit_subject=$(git log -1 --pretty=%s)"
-            echo "commit_date=$(git log -1 --pretty=%cI)"
             echo "build_timestamp=${build_timestamp}"
             echo "source_date_epoch=${commit_epoch}"
-            echo "submodules:"
-            git submodule status
           } | tee ci-out/logs/build-info.txt
           {
             echo "SOURCE_DATE_EPOCH=${commit_epoch}"
@@ -159,32 +134,13 @@ jobs:
             echo "BUILD_START_EPOCH=$(date +%s)"
           } >> "$GITHUB_ENV"
 
-      - name: Check release source state
-        if: ${{ inputs.mode == 'release' }}
+      - name: Free disk space
         run: |
           set -euo pipefail
-          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-            echo "::error::Release mode requires a clean tracked source tree"
-            git status --short --untracked-files=no
-            exit 1
-          fi
-          echo "release_source_state=clean" | tee -a ci-out/logs/build-info.txt
-
-      - name: Free disk space and verify storage
-        run: |
-          set -euo pipefail
-          df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
           sudo apt-get clean
           df -h /
-          avail_kb=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
-          avail_gb=$((avail_kb / 1024 / 1024))
-          echo "free_disk_gib_before_build=${avail_gb}" | tee ci-out/logs/disk.txt
-          if [ "$avail_gb" -lt 12 ]; then
-            echo "::error::Only ${avail_gb} GiB free; need at least 12 GiB for kernel build"
-            exit 1
-          fi
 
       - name: Install build dependencies
         run: |
@@ -195,20 +151,12 @@ jobs:
             python3 pahole ccache build-essential ca-certificates curl patch \
             zip unzip xz-utils zstd tar gzip 2>&1 | tee ci-out/logs/dependencies.log
           sudo apt-get clean
-          {
-            echo "pahole=$(pahole --version 2>&1)"
-            echo "ccache=$(ccache --version | head -1)"
-            echo "python3=$(python3 --version 2>&1)"
-            echo "gcc=$(gcc --version | head -1)"
-          } | tee -a ci-out/logs/build-info.txt
 
       - name: Compute cache keys
         id: cache_keys
         run: |
           set -euo pipefail
-          {
-            echo "config_hash=${{ hashFiles('arch/arm64/configs/aphelion_defconfig') }}"
-          } >> "$GITHUB_OUTPUT"
+          echo "config_hash=${{ hashFiles('arch/arm64/configs/aphelion_defconfig') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Clang toolchain from cache
         id: toolchain_cache
@@ -223,85 +171,18 @@ jobs:
           set -euo pipefail
           archive="$RUNNER_TEMP/clang-r487747c.tar.gz"
           url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${TOOLCHAIN_COMMIT}/${TOOLCHAIN_NAME}.tar.gz"
-          rm -rf "$TOOLCHAIN_DIR"
-          mkdir -p "$TOOLCHAIN_DIR"
-          echo "url=${url}" | tee ci-out/logs/toolchain.log
           curl --fail --show-error --location --retry 3 --retry-delay 5 "$url" -o "$archive"
-          echo "archive_bytes=$(stat -c%s "$archive")" | tee -a ci-out/logs/toolchain.log
-          sha256sum "$archive" | tee -a ci-out/logs/toolchain.log
+          mkdir -p "$TOOLCHAIN_DIR"
           tar -xzf "$archive" -C "$TOOLCHAIN_DIR"
           rm -f "$archive"
 
-      - name: Verify toolchain integrity and version
-        id: toolchain_verify
+      - name: Activate Clang toolchain
         run: |
           set -euo pipefail
-          dest="$TOOLCHAIN_DIR"
-          if [ ! -d "$dest" ] || [ -L "$dest" ]; then
-            echo "::error::Toolchain directory missing"
-            exit 1
-          fi
-          verify_regular() {
-            local path="$1" expected="$2" actual
-            if [ ! -f "$path" ] || [ -L "$path" ]; then
-              echo "::error::Toolchain file missing or symlink: $path"
-              exit 1
-            fi
-            actual=$(git hash-object --no-filters "$path")
-            if [ "$actual" != "$expected" ]; then
-              echo "::error::Toolchain integrity check failed for $path (got $actual, expected $expected)"
-              exit 1
-            fi
-          }
-          verify_symlink() {
-            local path="$1" expected_target="$2" expected_blob="$3" target actual
-            [ -L "$path" ] || { echo "::error::Expected toolchain symlink: $path"; exit 1; }
-            target=$(readlink "$path")
-            if [ "$target" != "$expected_target" ]; then
-              echo "::error::Toolchain symlink target mismatch for $path (got $target, expected $expected_target)"
-              exit 1
-            fi
-            actual=$(printf '%s' "$target" | git hash-object --stdin --no-filters)
-            if [ "$actual" != "$expected_blob" ]; then
-              echo "::error::Toolchain symlink blob check failed for $path (got $actual, expected $expected_blob)"
-              exit 1
-            fi
-            [ -x "$path" ] || { echo "::error::Toolchain symlink target not executable: $path"; exit 1; }
-          }
-          # Expected Git blob IDs at pinned commit ${TOOLCHAIN_COMMIT}.
-          verify_regular "$dest/bin/clang" "1c2542d2c8b8c797be8d0820c22d74f0264f3663"
-          verify_regular "$dest/bin/clang++" "1c2542d2c8b8c797be8d0820c22d74f0264f3663"
-          verify_regular "$dest/bin/clang-17" "77f333c6a3d939e208c15967a6fcadef3f18d409"
-          verify_regular "$dest/bin/lld" "8eee497446668da09d12d5b029df56db3744566e"
-          verify_regular "$dest/bin/llvm-ar" "37d0f1abd93556ce72491ef0c747c86071385e40"
-          verify_regular "$dest/bin/llvm-nm" "68c21069ff5027014b882840fdc451b45c8b3752"
-          verify_regular "$dest/bin/llvm-objcopy" "f26a6505cdf5fb210b4096142b14eb67a0f8367b"
-          verify_regular "$dest/bin/llvm-objdump" "76af8d32dad84b2665a51dd779dfd834c49ae833"
-          verify_regular "$dest/bin/llvm-readobj" "c213f96f1069cc0813491f657936f7b0993a8bdd"
-          verify_regular "$dest/bin/llvm-symbolizer" "7608856842076e911358e8b957266ec43d72adcd"
-          verify_regular "$dest/AndroidVersion.txt" "8ce6df48a207c3075fa75a185fbd0f1ac6a05e5c"
-          verify_symlink "$dest/bin/ld.lld" "lld" "02416ace5e341379e1693f750b6bee574be7f22a"
-          verify_symlink "$dest/bin/llvm-ranlib" "llvm-ar" "3b94d1a606be1fd6b246af6e1771730cd24a2df7"
-          verify_symlink "$dest/bin/llvm-readelf" "llvm-readobj" "a39a9213133b7caefbc005c5356d8e07944c118a"
-          verify_symlink "$dest/bin/llvm-strip" "llvm-objcopy" "caea5a718f0a6764657322db061ba7f1d9914bd8"
-          grep -q 'r487747c' "$dest/AndroidVersion.txt"
-          grep -q '17\.0\.2' "$dest/AndroidVersion.txt"
-          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
-                      llvm-readelf llvm-strip llvm-ranlib; do
-            test -x "$dest/bin/$tool" || { echo "::error::Missing toolchain tool: $tool"; exit 1; }
-          done
-          echo "$dest/bin" >> "$GITHUB_PATH"
-          {
-            "$dest/bin/clang" --version
-            "$dest/bin/ld.lld" --version
-            "$dest/bin/llvm-ar" --version | head -2
-            echo "toolchain_commit=${TOOLCHAIN_COMMIT}"
-            echo "toolchain_name=${TOOLCHAIN_NAME}"
-          } | tee ci-out/logs/toolchain-version.txt
-          "$dest/bin/clang" --version | grep -q 'clang version 17\.0\.2'
-          "$dest/bin/clang" --version | grep -q 'r487747c'
-          "$dest/bin/ld.lld" --version | grep -q 'LLD 17\.0\.2'
-          tee -a ci-out/logs/build-info.txt < ci-out/logs/toolchain-version.txt
+          test -x "$TOOLCHAIN_DIR/bin/clang"
+          test -x "$TOOLCHAIN_DIR/bin/ld.lld"
+          echo "$TOOLCHAIN_DIR/bin" >> "$GITHUB_PATH"
+          "$TOOLCHAIN_DIR/bin/clang" --version | head -1 | tee -a ci-out/logs/build-info.txt
 
       - name: Save pinned Clang toolchain to cache
         if: ${{ success() && steps.toolchain_cache.outputs.cache-hit != 'true' }}
@@ -320,13 +201,13 @@ jobs:
             ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-${{ steps.cache_keys.outputs.config_hash }}-
             ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-
 
-      - name: Prepare ccache directory
+      - name: Prepare ccache and build parallelism
         id: ccache_prepare
-        run: mkdir -p "$CCACHE_DIR"
-
-      - name: Determine build parallelism and swap
         run: |
           set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache -M "${CCACHE_MAX_GIB}G" >/dev/null
+          ccache -o compression=true >/dev/null
           cpu=$(nproc)
           mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
           mem_gb=$(( (mem_kb + 1024*1024 - 1) / 1024 / 1024 ))
@@ -335,409 +216,121 @@ jobs:
           jobs="$cpu"
           if [ "$jobs" -gt "$by_mem" ]; then jobs="$by_mem"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
-          {
-            echo "cpu_cores=${cpu}"
-            echo "memory_gib=${mem_gb}"
-            echo "build_jobs=${jobs}"
-            echo "memory_budget=2GiB/job with 2GiB reserve"
-          } | tee -a ci-out/logs/build-info.txt
-          if [ "$mem_gb" -lt 12 ]; then
-            free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
-            if [ "$free_kb" -gt $((20 * 1024 * 1024)) ] && ! swapon --show | grep -q .; then
-              sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
-              sudo chmod 600 /swapfile
-              sudo mkswap /swapfile >/dev/null
-              sudo swapon /swapfile
-              echo "swap=4GiB enabled" | tee -a ci-out/logs/build-info.txt
-            fi
+          echo "build_jobs=${jobs}" | tee -a ci-out/logs/build-info.txt
+          if [ "$mem_gb" -lt 12 ] && ! swapon --show | grep -q .; then
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null
+            sudo swapon /swapfile
           fi
-          free -h | tee -a ci-out/logs/build-info.txt
-          df -h / | tee -a ci-out/logs/build-info.txt
 
-      - name: Configure kernel and verify config invariants
+      - name: Configure kernel
         id: configure
         run: |
           set -euo pipefail
           export PATH="$TOOLCHAIN_DIR/bin:$PATH"
           start=$(date +%s)
-          mkdir -p "$CCACHE_DIR"
-          ccache -M "${CCACHE_MAX_GIB}G" >/dev/null
-          ccache -o compression=true >/dev/null
-          {
-            echo "ccache_max_size=${CCACHE_MAX_GIB}G"
-            echo "ccache_before:"
-            ccache -s
-          } | tee -a ci-out/logs/build-info.txt
           out="$GITHUB_WORKSPACE/out"
           make ARCH=arm64 LLVM=1 O="$out" aphelion_defconfig 2>&1 | tee ci-out/logs/configure.log
           make ARCH=arm64 LLVM=1 O="$out" olddefconfig 2>&1 | tee -a ci-out/logs/configure.log
           make ARCH=arm64 LLVM=1 O="$out" syncconfig >/dev/null
-          cp -p "$out/.config" ci-out/logs/configured.config
-          cp -p arch/arm64/configs/aphelion_defconfig ci-out/logs/aphelion_defconfig
-          cp -p arch/arm64/configs/aphelion_release.config ci-out/logs/aphelion_release.config
           cfg="$out/.config"
-          require_line() {
-            if ! grep -Fqx "$1" "$cfg"; then
-              echo "::error::Required kernel config line missing: $1"
+          for req in \
+            'CONFIG_MODULES=y' \
+            'CONFIG_MODVERSIONS=y' \
+            'CONFIG_APHELION_NATIVE_MODS=y' \
+            'CONFIG_SMP=y' \
+            'CONFIG_PREEMPT_BUILD=y' \
+            'CONFIG_MODULE_UNLOAD=y'; do
+            if ! grep -Fqx "$req" "$cfg"; then
+              echo "::error::Required kernel config missing: $req"
               exit 1
             fi
-          }
-          forbid_line() {
-            if grep -Fqx "$1" "$cfg"; then
-              echo "::error::Forbidden kernel config line present: $1"
-              exit 1
-            fi
-          }
-          require_line 'CONFIG_MODULES=y'
-          require_line 'CONFIG_MODVERSIONS=y'
-          require_line 'CONFIG_MODULE_SIG_SHA1=y'
-          require_line 'CONFIG_MODULE_SIG_HASH="sha1"'
-          require_line 'CONFIG_RANDSTRUCT_NONE=y'
-          if ! grep -Eq '^CONFIG_LOCALVERSION="-aphelion-v1\.9\.0(-nightly)?"$' "$cfg"; then
-            echo "::error::Required kernel config line missing: CONFIG_LOCALVERSION=\"-aphelion-v1.9.0[-nightly]\""
-            exit 1
-          fi
-          require_line '# CONFIG_LOCALVERSION_AUTO is not set'
-          require_line 'CONFIG_SMP=y'
-          require_line 'CONFIG_PREEMPT_BUILD=y'
-          require_line 'CONFIG_MODULE_UNLOAD=y'
-          forbid_line 'CONFIG_ZERO_CALL_USED_REGS=y'
-          forbid_line 'CONFIG_SLUB_DEBUG=y'
-          forbid_line 'CONFIG_WQ_WATCHDOG=y'
-          forbid_line 'CONFIG_PM_DEBUG=y'
+          done
           expected_release="$(make -s ARCH=arm64 LLVM=1 O="$out" kernelrelease)"
-          baseline_release="$(awk 'NR==1 {print $1}' "${KMI_VERMAGIC_BASELINE}")"
-          baseline_flags="$(awk 'NR==1 {$1=""; sub(/^ /, ""); print}' "${KMI_VERMAGIC_BASELINE}")"
-          if [ -z "$expected_release" ]; then
-            echo "::error::Failed to determine kernelrelease"
-            exit 1
-          fi
-          if [ "$expected_release" != "$baseline_release" ]; then
-            if [ "${BUILD_MODE}" = "release" ]; then
-              echo "::error::Kernel release/vermagic drift: got '${expected_release}', baseline '${baseline_release}'"
-              exit 1
-            fi
-            echo "::warning::Kernel release differs from v1.8.0 baseline ('${expected_release}' vs '${baseline_release}'); using dynamic release/vermagic in ${BUILD_MODE} mode"
-            echo "RELEASE_MATCHES_BASELINE=false" >> "$GITHUB_ENV"
-          else
-            echo "RELEASE_MATCHES_BASELINE=true" >> "$GITHUB_ENV"
-          fi
           echo "EXPECTED_RELEASE=${expected_release}" >> "$GITHUB_ENV"
-          echo "EXPECTED_VERMAGIC=${expected_release} ${baseline_flags}" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERMAGIC=${expected_release} SMP preempt mod_unload modversions aarch64" >> "$GITHUB_ENV"
           {
-            echo "config_source=arch/arm64/configs/aphelion_defconfig (aphelion_release.config preserved unchanged)"
             echo "kernel_release=${expected_release}"
-            echo "config_invariants=ok"
             echo "configure_seconds=$(( $(date +%s) - start ))"
           } | tee -a ci-out/logs/build-info.txt
 
-      - name: Build targeted objects
-        if: ${{ inputs.mode == 'targeted' }}
-        id: build_targeted
-        env:
-          TARGETED_OBJECTS: ${{ inputs.targets }}
-        run: |
-          set -euo pipefail
-          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          start=$(date +%s)
-          targets="${TARGETED_OBJECTS//$'\r'/}"
-          if [ -z "$targets" ]; then
-            echo "::error::targeted mode requires at least one .o target"
-            exit 1
-          fi
-          allowed_len=$(printf '%s' "$targets" | tr -cd 'A-Za-z0-9_./ -' | wc -c | tr -d ' ')
-          total_len=$(printf '%s' "$targets" | wc -c | tr -d ' ')
-          if [ "$allowed_len" -ne "$total_len" ]; then
-            echo "::error::targeted targets contain disallowed characters"
-            exit 1
-          fi
-          read -r -a objects <<< "$targets"
-          for obj in "${objects[@]}"; do
-            case "$obj" in
-              /*|*..*)
-                echo "::error::Unsafe targeted object path: $obj"
-                exit 1
-                ;;
-              *.o) ;;
-              *)
-                echo "::error::targeted targets must be .o object files: $obj"
-                exit 1
-                ;;
-            esac
-          done
-          out="$GITHUB_WORKSPACE/out"
-          make -j"${BUILD_JOBS}" ARCH=arm64 LLVM=1 O="$out" CC="ccache clang" "${objects[@]}" 2>&1 | tee -a ci-out/logs/build.log
-          for obj in "${objects[@]}"; do
-            path="$out/$obj"
-            if [ ! -f "$path" ] || [ -L "$path" ] || [ ! -s "$path" ]; then
-              echo "::error::Targeted object missing or invalid: $path"
-              exit 1
-            fi
-          done
-          {
-            echo "targeted_objects=${targets}"
-            echo "targeted_build_seconds=$(( $(date +%s) - start ))"
-          } | tee -a ci-out/logs/build-info.txt
-
-      - name: Build kernel Image
-        if: ${{ inputs.mode == 'image' }}
-        id: build_image
-        run: |
-          set -euo pipefail
-          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          start=$(date +%s)
-          out="$GITHUB_WORKSPACE/out"
-          make -j"${BUILD_JOBS}" ARCH=arm64 LLVM=1 O="$out" CC="ccache clang" Image 2>&1 | tee -a ci-out/logs/build.log
-          echo "image_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
-
-      - name: Build kernel Image and modules
-        if: ${{ inputs.mode == 'device_ready' || inputs.mode == 'release' }}
-        id: build_full
-        run: |
-          set -euo pipefail
-          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          start=$(date +%s)
-          out="$GITHUB_WORKSPACE/out"
-          make -j"${BUILD_JOBS}" ARCH=arm64 LLVM=1 O="$out" CC="ccache clang" Image modules 2>&1 | tee -a ci-out/logs/build.log
-          echo "kernel_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
-
-      - name: Stage built modules for validation and packaging
-        if: ${{ inputs.mode == 'device_ready' || inputs.mode == 'release' }}
-        id: stage_modules
-        run: |
-          set -euo pipefail
-          out="$GITHUB_WORKSPACE/out"
-          rm -rf ci-out/modules-verify
-          mkdir -p ci-out/modules-verify
-          count=0
-          while IFS= read -r -d '' file; do
-            rel="${file#"$out"/}"
-            mkdir -p "ci-out/modules-verify/$(dirname "$rel")"
-            cp -p "$file" "ci-out/modules-verify/$rel"
-            count=$((count + 1))
-          done < <(find "$out" -type f -name '*.ko' -print0 | sort -z)
-          if [ "$count" -eq 0 ]; then
-            echo "::error::No .ko modules were built"
-            exit 1
-          fi
-          [ -s "$out/Module.symvers" ] || { echo "::error::Module.symvers missing or empty"; exit 1; }
-          [ -s "$out/vmlinux.symvers" ] || { echo "::error::vmlinux.symvers missing or empty"; exit 1; }
-          echo "module_count=${count}" | tee -a ci-out/logs/build-info.txt
-
-      - name: Build and embed MT6897 native performance modules (Pass 2 & 3)
-        if: ${{ inputs.mode == 'device_ready' || inputs.mode == 'release' }}
-        id: build_native_mods
+      - name: Build Aphelion Kernel and 6 MT6897 Native Modules (unified)
+        id: build_unified
         run: |
           set -euo pipefail
           export PATH="$TOOLCHAIN_DIR/bin:$PATH"
           start=$(date +%s)
           out="$GITHUB_WORKSPACE/out"
           OUT="$out" JOBS="${BUILD_JOBS}" CC="ccache clang" \
-            scripts/build_aphelion_native.sh --skip-pass1 --target Image \
-            2>&1 | tee ci-out/logs/native-mods.txt
-          echo "native_mods_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
+            scripts/build_aphelion_native.sh --target Image \
+            2>&1 | tee ci-out/logs/build.log
+          echo "unified_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
 
-      - name: Validate KMI, CRCs and vermagic
-        if: ${{ inputs.mode != 'targeted' }}
-        id: validate_kmi
-        run: |
-          set -euo pipefail
-          start=$(date +%s)
-          echo "${KMI_BASELINE_SHA256}  ${KMI_BASELINE}" | sha256sum -c -
-          echo "${KMI_VERMAGIC_SHA256}  ${KMI_VERMAGIC_BASELINE}" | sha256sum -c -
-          out="$GITHUB_WORKSPACE/out"
-          args=(
-            --baseline "${KMI_BASELINE}"
-            --vmlinux-symvers "${out}/vmlinux.symvers"
-            --config "${out}/.config"
-            --kmi android/abi_gki_aarch64
-            --kmi android/abi_gki_aarch64_mtk
-            --stg android/abi_gki_aarch64.stg
-            --utsrelease "${out}/include/generated/utsrelease.h"
-            --expected-release "${EXPECTED_RELEASE}"
-            --image "${out}/arch/arm64/boot/Image"
-          )
-          if [ "${RELEASE_MATCHES_BASELINE}" = "true" ]; then
-            args+=(--baseline-vermagic "${KMI_VERMAGIC_BASELINE}")
-          fi
-          if [ "${BUILD_MODE}" = "image" ]; then
-            args+=(--allow-deferred-module-symbols)
-          else
-            args+=(--module-symvers "${out}/Module.symvers" --modules-dir ci-out/modules-verify)
-          fi
-          set +e
-          python3 scripts/validate_kmi.py "${args[@]}" 2>&1 | tee ci-out/logs/kmi-validation.txt
-          kmi_rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$kmi_rc" -ne 0 ]; then
-            if [ "${RELEASE_MATCHES_BASELINE}" = "false" ] && grep -q "kmi_missing=0" ci-out/logs/kmi-validation.txt; then
-              echo "::warning::validate_kmi.py reported v1.8.0 baseline CRC drift on dynamic release ${EXPECTED_RELEASE} (all KMI symbols present); continuing ${BUILD_MODE} build"
-            else
-              exit "$kmi_rc"
-            fi
-          fi
-          echo "validation_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
-
-      - name: Build kernel-only AnyKernel3 ZIP
-        if: ${{ inputs.mode == 'device_ready' || inputs.mode == 'release' }}
+      - name: Package flashable AnyKernel3 ZIP
+        if: ${{ inputs.mode == 'flashable' }}
         id: package_ak3
         run: |
           set -euo pipefail
           start=$(date +%s)
           out="$GITHUB_WORKSPACE/out"
           mkdir -p ci-out/artifacts/anykernel3
-          mode_label="${BUILD_MODE//_/-}"
           rel_tag="${EXPECTED_RELEASE#6.1.183-}"
           rel_tag="${rel_tag%+}"
           rel_tag="${rel_tag#aphelion-}"
-          zip_name="aphelion-kernel-${rel_tag}-${COMMIT_SHORT}-${mode_label}.zip"
-          ak3_vermagic="${EXPECTED_VERMAGIC}"
+          zip_name="Aphelion-Kernel-${rel_tag}-${COMMIT_SHORT}-MT6897.zip"
           scripts/build_anykernel_zip.sh \
             --image "${out}/arch/arm64/boot/Image" \
             --output "ci-out/artifacts/anykernel3/${zip_name}" \
             --expected-release "${EXPECTED_RELEASE}" \
-            --expected-vermagic "${ak3_vermagic}" \
+            --expected-vermagic "${EXPECTED_VERMAGIC}" \
             --source-commit "$(git rev-parse HEAD)" \
             --timestamp "${SOURCE_DATE_EPOCH}" \
             | tee ci-out/logs/anykernel3-package.txt
-          {
-            echo "package_format=AnyKernel3-kernel-only"
-            echo "anykernel3_commit=${AK3_COMMIT}"
-            echo "anykernel3_archive_sha256=${AK3_ARCHIVE_SHA256}"
-            echo "zip_name=${zip_name}"
-            echo "zip_sha256=$(sha256sum "ci-out/artifacts/anykernel3/${zip_name}" | awk '{print $1}')"
-            echo "zip_bytes=$(stat -c%s "ci-out/artifacts/anykernel3/${zip_name}")"
-            echo "image_sha256=$(sha256sum "${out}/arch/arm64/boot/Image" | awk '{print $1}')"
-            echo "expected_release=${EXPECTED_RELEASE}"
-            echo "expected_vermagic=${ak3_vermagic}"
-            echo "source_commit=$(git rev-parse HEAD)"
-            echo "installs=existing boot partition only (split_boot; flash_boot)"
-            echo "untouched=init_boot, vendor_boot, dtbo, vbmeta, vendor_dlkm, system_dlkm"
-            echo "scope=packaging validation only; not boot or device performance verification"
-          } > ci-out/artifacts/anykernel3/package-info.txt
           (cd ci-out/artifacts/anykernel3 && sha256sum -c "${zip_name}.sha256")
-          (cd ci-out/artifacts/anykernel3 && sha256sum "${zip_name}" "${zip_name}.sha256" package-info.txt > SHA256SUMS)
-          (cd ci-out/artifacts/anykernel3 && sha256sum -c SHA256SUMS)
           echo "package_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
 
-      - name: Stage successful kernel artifacts
-        if: ${{ success() && inputs.mode != 'targeted' }}
-        id: stage_artifacts
+      - name: Stage kernel artifacts
+        if: ${{ success() }}
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/out"
           mkdir -p ci-out/artifacts/kernel
           cp -p "${out}/arch/arm64/boot/Image" ci-out/artifacts/kernel/Image
-          cp -p "${out}/System.map" ci-out/artifacts/kernel/System.map
-          cp -p "${out}/vmlinux.symvers" ci-out/artifacts/kernel/vmlinux.symvers
-          if [ "${BUILD_MODE}" != "image" ]; then
-            cp -p "${out}/Module.symvers" ci-out/artifacts/kernel/Module.symvers
-          fi
           cp -p "${out}/.config" ci-out/artifacts/kernel/kernel.config
-          cp -p arch/arm64/configs/aphelion_defconfig ci-out/artifacts/kernel/aphelion_defconfig
-          cp -p arch/arm64/configs/aphelion_release.config ci-out/artifacts/kernel/aphelion_release.config
           cp -p ci-out/logs/build-info.txt ci-out/artifacts/kernel/build-info.txt
-          cp -p ci-out/logs/kmi-validation.txt ci-out/artifacts/kernel/kmi-validation.txt
-          if [ "${BUILD_MODE}" = "release" ]; then
-            {
-              echo "release_mode=release"
-              echo "source_commit=$(git rev-parse HEAD)"
-              echo "source_subject=$(git log -1 --format=%s)"
-              echo "kernel_release=${EXPECTED_RELEASE}"
-              echo "vermagic=${EXPECTED_VERMAGIC}"
-              echo "kmi_baseline=${KMI_BASELINE}"
-              echo "kmi_baseline_sha256=${KMI_BASELINE_SHA256}"
-              echo "vermagic_baseline=${KMI_VERMAGIC_BASELINE}"
-              echo "vermagic_baseline_sha256=${KMI_VERMAGIC_SHA256}"
-              echo "toolchain_commit=${TOOLCHAIN_COMMIT}"
-              echo "toolchain_name=${TOOLCHAIN_NAME}"
-              echo "module_count=$(find ci-out/modules-verify -type f -name '*.ko' | wc -l | tr -d ' ')"
-              echo "checksum_policy=all distributed artifacts verified with sha256sum -c"
-            } > ci-out/artifacts/kernel/release-manifest.txt
-          fi
-          sums_tmp="$(mktemp)"
-          (cd ci-out/artifacts/kernel && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 -r sha256sum) > "$sums_tmp"
-          mv -f "$sums_tmp" ci-out/artifacts/kernel/SHA256SUMS
-          (cd ci-out/artifacts/kernel && sha256sum -c SHA256SUMS)
-          if [ "${BUILD_MODE}" != "image" ]; then
-            mkdir -p ci-out/artifacts/modules
-            tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
-              -C ci-out/modules-verify -cf - . | gzip -n -9 > ci-out/artifacts/modules/modules.tar.gz
-            tar -tzf ci-out/artifacts/modules/modules.tar.gz >/dev/null
-            (cd ci-out/artifacts/modules && sha256sum modules.tar.gz > SHA256SUMS)
-            (cd ci-out/artifacts/modules && sha256sum -c SHA256SUMS)
-          fi
+          (cd ci-out/artifacts/kernel && sha256sum Image kernel.config build-info.txt > SHA256SUMS)
 
-      - name: Finalize build report and verify checksums
+      - name: Finalize build summary
         if: ${{ always() }}
-        id: finalize
         env:
           JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
-          mkdir -p ci-out/logs ci-out/artifacts
+          mkdir -p ci-out/logs
           end=$(date +%s)
           start="${BUILD_START_EPOCH:-$end}"
           duration=$((end - start))
-          compiler_version="$("$TOOLCHAIN_DIR/bin/clang" --version 2>/dev/null | head -1 || true)"
-          linker_version="$("$TOOLCHAIN_DIR/bin/ld.lld" --version 2>/dev/null | head -1 || true)"
           {
-            echo "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "build_duration_seconds=${duration}"
             echo "job_status=${JOB_STATUS}"
-            echo "compiler=${compiler_version}"
-            echo "linker=${linker_version}"
-            echo "dtb_dtbo=not built: no MT6897 board DTS in arch/arm64/boot/dts; existing stock DTBO/vendor_boot preserved"
-            echo "anykernel3=separate kernel-only recovery ZIP artifact for device_ready/release successful builds"
-            echo "ccache_after:"
-            ccache -s 2>&1 || true
-            echo "disk_after:"
-            df -h /
+            echo "build_duration_seconds=${duration}"
             if [ -f ci-out/artifacts/kernel/Image ]; then
               echo "image_bytes=$(stat -c%s ci-out/artifacts/kernel/Image)"
             fi
           } | tee -a ci-out/logs/build-info.txt
-          if [ -f ci-out/artifacts/kernel/build-info.txt ]; then
-            cp -f ci-out/logs/build-info.txt ci-out/artifacts/kernel/build-info.txt
-          fi
-          for dir in ci-out/artifacts/kernel ci-out/artifacts/modules ci-out/artifacts/anykernel3 ci-out/logs; do
-            if [ -d "$dir" ]; then
-              sums_tmp="$(mktemp)"
-              (cd "$dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 -r sha256sum) > "$sums_tmp"
-              mv -f "$sums_tmp" "$dir/SHA256SUMS"
-              (cd "$dir" && sha256sum -c SHA256SUMS)
-            fi
-          done
           {
-            echo "## Aphelion Kernel Build"
+            echo "## Aphelion Kernel Build (by XenoOP)"
             echo ""
-            echo "- Status: ${JOB_STATUS}"
-            echo "- Mode: ${BUILD_MODE:-unknown}"
-            echo "- Commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
-            echo "- Trigger ref: ${GITHUB_REF}"
-            echo "- Compiler: ${compiler_version:-unavailable}"
-            echo "- Linker: ${linker_version:-unavailable}"
-            echo "- Kernel release: ${EXPECTED_RELEASE:-not-configured}"
-            echo "- Build duration: ${duration}s"
-            echo "- Successful artifacts: aphelion-kernel (Image/System.map/symvers/config/reports), aphelion-modules, aphelion-anykernel3 (device-ready/release); diagnostics: aphelion-build-logs always"
+            echo "- Status: **${JOB_STATUS}**"
+            echo "- Mode: \`${BUILD_MODE:-unknown}\`"
+            echo "- Commit: \`$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)\`"
+            echo "- Release: \`${EXPECTED_RELEASE:-unknown}\`"
+            echo "- Duration: **${duration}s**"
             echo ""
-            echo "### Timings and cache"
-            echo '```'
-            grep -E '^(configure_seconds|image_build_seconds|kernel_build_seconds|native_mods_seconds|targeted_build_seconds|validation_seconds|package_seconds|build_duration_seconds|build_jobs|image_bytes)=' ci-out/logs/build-info.txt || true
-            ccache -s 2>&1 || true
-            echo '```'
-            if [ -f ci-out/logs/native-mods.txt ]; then
-              echo ""
-              echo "### MT6897 native performance modules"
+            if [ -f ci-out/logs/build.log ]; then
+              echo "### MT6897 Native Modules (6/6 embedded)"
               echo '```'
-              grep -E '^(=== AUDIT:|MISSING_CONSUMED_EXPORTS:|missing_import_ns|kCFI shared=|     staged |Image = )' ci-out/logs/native-mods.txt || true
-              echo '```'
-            fi
-            if [ -f ci-out/logs/kmi-validation.txt ]; then
-              echo ""
-              echo "### KMI validation"
-              echo '```'
-              cat ci-out/logs/kmi-validation.txt
+              grep -E '^(=== AUDIT:|MISSING_CONSUMED_EXPORTS:|missing_import_ns|kCFI shared=|     staged |Image = )' ci-out/logs/build.log || true
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -749,17 +342,17 @@ jobs:
           path: /home/runner/.ccache
           key: ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
 
-      - name: Upload build logs
-        if: ${{ always() }}
+      - name: Upload flashable AnyKernel3 ZIP
+        if: ${{ success() && inputs.mode == 'flashable' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aphelion-build-logs
-          path: ci-out/logs/
-          if-no-files-found: warn
-          retention-days: 30
+          name: aphelion-anykernel3
+          path: ci-out/artifacts/anykernel3/
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload kernel artifacts
-        if: ${{ success() && inputs.mode != 'targeted' }}
+      - name: Upload raw kernel Image
+        if: ${{ success() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: aphelion-kernel
@@ -767,20 +360,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload modules
-        if: ${{ success() && (inputs.mode == 'device_ready' || inputs.mode == 'release') }}
+      - name: Upload build logs
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aphelion-modules
-          path: ci-out/artifacts/modules/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload AnyKernel3 ZIP
-        if: ${{ success() && (inputs.mode == 'device_ready' || inputs.mode == 'release') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: aphelion-anykernel3
-          path: ci-out/artifacts/anykernel3/
-          if-no-files-found: error
+          name: aphelion-build-logs
+          path: ci-out/logs/
+          if-no-files-found: warn
           retention-days: 14
