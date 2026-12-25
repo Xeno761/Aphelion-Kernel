@@ -1601,6 +1601,8 @@ int tcp_fragment(struct sock *sk, enum tcp_queue tcp_queue,
 
 	/* Update delivered info for the new segment */
 	TCP_SKB_CB(buff)->tx = TCP_SKB_CB(skb)->tx;
+	TCP_SKB_CB(buff)->tx_lost = TCP_SKB_CB(skb)->tx_lost;
+	TCP_SKB_CB(buff)->in_flight = TCP_SKB_CB(skb)->in_flight;
 
 	/* If this packet has been sent out already, we must
 	 * adjust the various packet counters.
@@ -1996,11 +1998,14 @@ static u32 tcp_tso_segs(struct sock *sk, unsigned int mss_now)
 	const struct tcp_congestion_ops *ca_ops = inet_csk(sk)->icsk_ca_ops;
 	u32 min_tso, tso_segs;
 
-	min_tso = ca_ops->min_tso_segs ?
-			ca_ops->min_tso_segs(sk) :
-			READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_min_tso_segs);
-
-	tso_segs = tcp_tso_autosize(sk, mss_now, min_tso);
+	if (ca_ops->tso_segs) {
+		tso_segs = ca_ops->tso_segs(sk, mss_now);
+	} else {
+		min_tso = ca_ops->min_tso_segs ?
+				ca_ops->min_tso_segs(sk) :
+				READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_min_tso_segs);
+		tso_segs = tcp_tso_autosize(sk, mss_now, min_tso);
+	}
 	return min_t(u32, tso_segs, sk->sk_gso_max_segs);
 }
 

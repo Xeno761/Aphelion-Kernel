@@ -1985,8 +1985,23 @@ static int spi_init_queue(struct spi_controller *ctlr)
 	 * request and the scheduling of the message pump thread. Without this
 	 * setting the message pump thread will remain at default priority.
 	 */
-	if (ctlr->rt)
-		spi_set_thread_rt(ctlr);
+	{
+		bool force_rt = ctlr->rt;
+
+		if (!force_rt && ctlr->dev.of_node) {
+			struct device_node *nc;
+
+			for_each_available_child_of_node(ctlr->dev.of_node, nc) {
+				if (of_device_is_compatible(nc, "novatek,NVT-ts-spi")) {
+					force_rt = true;
+					of_node_put(nc);
+					break;
+				}
+			}
+		}
+		if (force_rt)
+			spi_set_thread_rt(ctlr);
+	}
 
 	return 0;
 }

@@ -18,6 +18,8 @@
 #include <linux/irq.h>
 #include <linux/irqdesc.h>
 #include <linux/wakeup_reason.h>
+#include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <trace/events/power.h>
 
 #include "power.h"
@@ -563,12 +565,127 @@ static bool wakeup_source_not_registered(struct wakeup_source *ws)
  * core of the event by incrementing the counter of the wakeup events being
  * processed.
  */
+
+/*
+ * RCU-protected Boeffla-style wakelock blocker (default empty / opt-in).
+ * Zero struct wakeup_source changes (100% KMI-safe).
+ */
+struct bwl_list {
+	struct rcu_head rcu;
+	char names[];
+};
+
+static struct bwl_list __rcu *bwl_active_list;
+static DEFINE_MUTEX(bwl_write_lock);
+
+static bool bwl_is_blocked(const char *name)
+{
+	struct bwl_list *list;
+	const char *p;
+	size_t nlen;
+	bool blocked = false;
+
+	if (!name || !*name)
+		return false;
+
+	rcu_read_lock();
+	list = rcu_dereference(bwl_active_list);
+	if (likely(!list || !list->names[0])) {
+		rcu_read_unlock();
+		return false;
+	}
+
+	nlen = strlen(name);
+	p = list->names;
+	while (*p) {
+		const char *sep = strchr(p, ';');
+		size_t elen = sep ? (size_t)(sep - p) : strlen(p);
+
+		if (elen == nlen && !strncmp(p, name, nlen)) {
+			blocked = true;
+			break;
+		}
+		if (!sep)
+			break;
+		p = sep + 1;
+	}
+	rcu_read_unlock();
+	return blocked;
+}
+
+static ssize_t wakelock_blocker_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct bwl_list *list;
+	ssize_t ret;
+
+	rcu_read_lock();
+	list = rcu_dereference(bwl_active_list);
+	ret = scnprintf(buf, PAGE_SIZE, "%s\n", list ? list->names : "");
+	rcu_read_unlock();
+	return ret;
+}
+
+static ssize_t wakelock_blocker_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct bwl_list *old, *new_list;
+	size_t len = min_t(size_t, count, PAGE_SIZE - 1);
+
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+		len--;
+
+	if (len == 0) {
+		new_list = NULL;
+	} else {
+		new_list = kmalloc(sizeof(*new_list) + len + 1, GFP_KERNEL);
+		if (!new_list)
+			return -ENOMEM;
+		memcpy(new_list->names, buf, len);
+		new_list->names[len] = '\0';
+	}
+
+	mutex_lock(&bwl_write_lock);
+	old = rcu_dereference_protected(bwl_active_list,
+					lockdep_is_held(&bwl_write_lock));
+	rcu_assign_pointer(bwl_active_list, new_list);
+	mutex_unlock(&bwl_write_lock);
+
+	if (old)
+		kfree_rcu(old, rcu);
+	return count;
+}
+
+static DEVICE_ATTR_RW(wakelock_blocker);
+
+static struct attribute *bwl_attrs[] = {
+	&dev_attr_wakelock_blocker.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(bwl);
+
+static struct miscdevice bwl_miscdev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "boeffla_wakelock_blocker",
+	.groups = bwl_groups,
+};
+
+static int __init bwl_init(void)
+{
+	return misc_register(&bwl_miscdev);
+}
+late_initcall(bwl_init);
+
 static void wakeup_source_activate(struct wakeup_source *ws)
 {
 	unsigned int cec;
 
 	if (WARN_ONCE(wakeup_source_not_registered(ws),
 			"unregistered wakeup source\n"))
+		return;
+
+	if (unlikely(bwl_is_blocked(ws->name)))
 		return;
 
 	ws->active = true;

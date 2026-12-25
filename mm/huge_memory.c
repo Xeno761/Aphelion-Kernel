@@ -57,7 +57,7 @@
  */
 unsigned long huge_anon_orders_always __read_mostly;
 unsigned long huge_anon_orders_madvise __read_mostly;
-unsigned long huge_anon_orders_inherit __read_mostly = 1 << 4; /* 64KB contpte inherit for games/ART heap */
+unsigned long huge_anon_orders_inherit __read_mostly = BIT(4); /* 64KB contpte inherit for games/ART heap */
 
 unsigned long transparent_hugepage_flags __read_mostly =
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS
@@ -351,7 +351,6 @@ static ssize_t enabled_store(struct kobject *kobj,
 		set_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG, &transparent_hugepage_flags);
 	} else if (sysfs_streq(buf, "never")) {
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
-		/* Enforce madvise in-kernel to defeat OEM userspace shutoff */
 		clear_bit(TRANSPARENT_HUGEPAGE_FLAG, &transparent_hugepage_flags);
 		set_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG, &transparent_hugepage_flags);
 #else
@@ -693,7 +692,7 @@ static int __init hugepage_init_sysfs(struct kobject **hugepage_kobj)
 	unsigned long orders;
 	int order;
 
-	huge_anon_orders_inherit = BIT(PMD_ORDER);
+	huge_anon_orders_inherit = BIT(4);
 
 	err = sysfs_create_group(*hugepage_kobj, &khugepaged_attr_group);
 	if (err) {
@@ -838,8 +837,19 @@ static int __init setup_transparent_hugepage(char *str)
 	} else if (!strcmp(str, "never")) {
 		clear_bit(TRANSPARENT_HUGEPAGE_FLAG,
 			  &transparent_hugepage_flags);
-		clear_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
-			  &transparent_hugepage_flags);
+		/*
+		 * Signed GKI bootloaders append transparent_hugepage=never
+		 * after CONFIG_CMDLINE when CONFIG_CMDLINE_EXTEND=y, which
+		 * also disables 64KB mTHP inherit mode. Keep madvise active
+		 * here while still allowing sysfs 'never' overrides.
+		 */
+		if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE_MADVISE)) {
+			set_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
+				&transparent_hugepage_flags);
+		} else {
+			clear_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
+				  &transparent_hugepage_flags);
+		}
 		ret = 1;
 	}
 out:

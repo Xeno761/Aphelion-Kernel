@@ -259,6 +259,33 @@ config MODULE_DECOMPRESS
 
 	  If unsure, say N.
 
+config APHELION_NATIVE_MODS
+	bool "Aphelion boot-image-embedded native vendor module substitution"
+	depends on OF && MODULES
+	select ZSTD_DECOMPRESS
+	default n
+	help
+	  Embed zstd-compressed, source-built replacement .ko modules directly
+	  in vmlinux (.rodata.aphelion_mods) and substitute them transparently
+	  inside load_module() when Android init loads matching stock vendor
+	  modules on supported MediaTek MT6897 hardware.
+
+	  Preserves stock vendor_boot/vendor_dlkm partitions, module load order,
+	  dependencies, and module parameters. Can be disabled at boot with
+	  aphelion.native_mods=0 or per module with
+	  aphelion.native_mods_exclude=name1,name2.
+
+	  If unsure, say N.
+
+config APHELION_NATIVE_MODS_DIR
+	string "Directory containing .ko.zst blobs to embed (optional)"
+	depends on APHELION_NATIVE_MODS
+	default ""
+	help
+	  Path to a directory containing <modname>.ko.zst and matching
+	  <modname>.ko (or <modname>.ko.size) files to embed into vmlinux.
+	  Leave empty during Pass 1 or when no native replacements are staged.
+
 config MODULE_ALLOW_MISSING_NAMESPACE_IMPORTS
 	bool "Allow loading of modules with missing namespace imports"
 	help

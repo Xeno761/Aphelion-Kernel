@@ -60,6 +60,7 @@
 #include <linux/btf.h>
 #include <linux/btf_ids.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <net/tcp.h>
 #include <linux/inet_diag.h>
 #include <linux/inet.h>
@@ -1117,9 +1118,63 @@ static int bbr_update_ecn_alpha(struct sock *sk)
 
 /* Protective Load Balancing (PLB). PLB rehashes outgoing data (to a new IPv6
  * flow label) if it encounters sustained congestion in the form of ECN marks.
+ * Stored inside tcp_sock::android_kabi_reserved1 (zero KMI/struct change).
  */
+struct bbr_plb_state {
+	u8 consec_cong_rounds:5,
+	   unused:3;
+	u32 pause_until;
+};
+
+static bool plb_enabled __read_mostly;
+static unsigned int plb_cong_thresh __read_mostly = 128; /* 50% of 256 */
+static unsigned int plb_rehash_rounds __read_mostly = 3;
+static unsigned int plb_idle_rehash_rounds __read_mostly = 3;
+static unsigned int plb_suspend_rto_sec __read_mostly = 60;
+module_param(plb_enabled, bool, 0644);
+module_param(plb_cong_thresh, uint, 0644);
+module_param(plb_rehash_rounds, uint, 0644);
+module_param(plb_idle_rehash_rounds, uint, 0644);
+module_param(plb_suspend_rto_sec, uint, 0644);
+
 static void bbr_plb(struct sock *sk, const struct rate_sample *rs, int ce_ratio)
 {
+	struct tcp_sock *tp = tcp_sk(sk);
+	struct bbr_plb_state *plb;
+	u32 max_suspend;
+	bool forced_rehash, idle_rehash;
+
+	if (!READ_ONCE(plb_enabled) || ce_ratio < 0)
+		return;
+
+	BUILD_BUG_ON(sizeof(*plb) > sizeof(tp->android_kabi_reserved1));
+	plb = (struct bbr_plb_state *)&tp->android_kabi_reserved1;
+
+	if (ce_ratio < (int)READ_ONCE(plb_cong_thresh)) {
+		plb->consec_cong_rounds = 0;
+		return;
+	}
+
+	if (plb->consec_cong_rounds < READ_ONCE(plb_rehash_rounds))
+		plb->consec_cong_rounds++;
+
+	if (plb->pause_until && !time_after32(tcp_jiffies32, plb->pause_until))
+		return;
+
+	forced_rehash = plb->consec_cong_rounds >= READ_ONCE(plb_rehash_rounds);
+	idle_rehash = READ_ONCE(plb_idle_rehash_rounds) &&
+		      !tcp_packets_in_flight(tp) &&
+		      plb->consec_cong_rounds >= READ_ONCE(plb_idle_rehash_rounds);
+
+	if (!forced_rehash && !idle_rehash)
+		return;
+
+	if (sk_rethink_txhash(sk)) {
+		plb->consec_cong_rounds = 0;
+		max_suspend = 2 * READ_ONCE(plb_suspend_rto_sec) * HZ;
+		plb->pause_until = tcp_jiffies32 +
+				   prandom_u32_max(max_suspend ? max_suspend : 1);
+	}
 }
 
 /* Each round trip of BBR_BW_PROBE_UP, double volume of probing data. */
@@ -1231,7 +1286,7 @@ static u32 bbr_inflight_hi_from_lost_skb(const struct sock *sk,
 		      "lost_prev: %d pcount: %d seq: %u end_seq: %u reneg: %u",
 		      tcp_snd_cwnd(tp), inet_csk(sk)->icsk_ca_state,
 		      tp->packets_out, tp->lost_out, tcp_packets_in_flight(tp),
-		      rs->tx_in_flight, 0, tp->lost,
+		      rs->tx_in_flight, TCP_SKB_CB(skb)->tx_lost, tp->lost,
 		      rs->lost, lost_prev, pcount,
 		      TCP_SKB_CB(skb)->seq, TCP_SKB_CB(skb)->end_seq,
 		      tp->is_sack_reneg))
@@ -2185,8 +2240,8 @@ __bpf_kfunc static void bbr_skb_marked_lost(struct sock *sk,
 	 * estimates what happened in the flight leading up to this lost skb,
 	 * then see if the loss rate went too high, and if so at which packet.
 	 */
-	rs.tx_in_flight = bbr->inflight_latest;
-	rs.lost = tp->lost;
+	rs.tx_in_flight = scb->in_flight;
+	rs.lost = tp->lost - scb->tx_lost;
 	rs.is_app_limited = scb->tx.is_app_limited;
 	if (bbr_is_inflight_too_high(sk, &rs)) {
 		rs.tx_in_flight = bbr_inflight_hi_from_lost_skb(sk, &rs, skb);

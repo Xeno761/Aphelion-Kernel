@@ -635,8 +635,20 @@ static inline bool elv_support_iosched(struct request_queue *q)
  */
 static struct elevator_type *elevator_get_default(struct request_queue *q)
 {
-	if (q->tag_set->flags & BLK_MQ_F_NO_SCHED_BY_DEFAULT)
+	if (q->tag_set->flags & BLK_MQ_F_NO_SCHED_BY_DEFAULT) {
+		pr_info_ratelimited("elevator: default skipped (NO_SCHED_BY_DEFAULT) flags=0x%x\n",
+				    q->tag_set->flags);
 		return NULL;
+	}
+
+	if (IS_ENABLED(CONFIG_MQ_IOSCHED_DEFAULT_ADIOS)) {
+		struct elevator_type *e = elevator_get(q, "adios", false);
+
+		if (!e)
+			pr_warn_ratelimited("elevator: default 'adios' unavailable (nr_hwq=%u req=0x%x)\n",
+					    q->nr_hw_queues, q->required_elevator_features);
+		return e;
+	}
 
 	if (q->nr_hw_queues != 1 &&
 	    !blk_mq_is_shared_tags(q->tag_set->flags))

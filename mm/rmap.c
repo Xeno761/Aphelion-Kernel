@@ -1306,6 +1306,28 @@ void page_add_new_anon_rmap(struct page *page,
 	trace_android_vh_page_add_new_anon_rmap(page, vma, address);
 }
 
+void folio_add_new_anon_rmap(struct folio *folio,
+	struct vm_area_struct *vma, unsigned long address)
+{
+	struct page *page = &folio->page;
+	int nr = folio_nr_pages(folio);
+	int i;
+
+	VM_BUG_ON_VMA(address < vma->vm_start ||
+		      address + (nr * PAGE_SIZE) > vma->vm_end, vma);
+	__folio_set_swapbacked(folio);
+	__page_set_anon_rmap(page, vma, address, 1);
+	for (i = 0; i < nr; i++) {
+		struct page *subpage = folio_page(folio, i);
+
+		/* increment count (starts at -1) */
+		atomic_set(&subpage->_mapcount, 0);
+		SetPageAnonExclusive(subpage);
+	}
+	__mod_lruvec_page_state(page, NR_ANON_MAPPED, nr);
+	trace_android_vh_page_add_new_anon_rmap(page, vma, address);
+}
+
 /**
  * page_add_file_rmap - add pte mapping to a file page
  * @page:	the page to add the mapping to
