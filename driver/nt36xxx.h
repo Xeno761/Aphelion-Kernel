@@ -52,7 +52,7 @@
 #include <linux/platform_data/spi-mt65xx.h>
 #endif
 
-#define NVT_DEBUG 1
+#define NVT_DEBUG 0
 
 //---GPIO number---
 #define NVTTOUCH_RST_PIN 980
@@ -147,7 +147,7 @@ void nvt_schedule_restore_cmd(void);
 #if TOUCH_KEY_NUM > 0
 extern const uint16_t touch_key_array[TOUCH_KEY_NUM];
 #endif
-#define TOUCH_FORCE_NUM 1
+#define TOUCH_FORCE_NUM 1000
 //---for Pen---
 #define PEN_PRESSURE_MAX (4095)
 #define PEN_DISTANCE_MAX (1)
@@ -311,12 +311,18 @@ struct nvt_ts_data {
 	uint32_t swrst_sif_addr;
 	uint32_t crc_err_flag_addr;
 //+peridot-2133,fangzhihua.wt ,change,20240419, fix for TP chanrging state
-	//struct notifier_block charger_notif;
+	struct notifier_block charger_notif;
+	bool charger_notif_registered;
 	struct workqueue_struct *nvt_charger_notify_wq;
 	struct delayed_work charger_notify_work;
 	int usb_plug_status;
 	int fw_update_stat;
 //-peridot-2133,fangzhihua.wt ,change,20240419, fix for TP chanrging state
+	uint32_t cached_page;
+	bool cached_page_valid;
+	uint8_t *fw_cache;
+	size_t fw_cache_size;
+	char fw_cache_name[64];
 #ifdef CONFIG_MTK_SPI
 	struct mt_chip_conf spi_ctrl;
 #endif
@@ -331,6 +337,8 @@ struct nvt_ts_data {
 	uint8_t probe_state;
 	uint8_t fw_pen_state;
 #endif
+	uint32_t prev_press_mask;
+	bool pen_was_active;
 //+penlink,fangzhihua.wt ,20240426,add patch
 #if NVT_REPORT_PEN_ID
 	struct penid_info penid;
@@ -431,6 +439,8 @@ int32_t nvt_get_fw_info(void);
 int32_t nvt_clear_fw_status(void);
 int32_t nvt_check_fw_status(void);
 int32_t nvt_set_page(uint32_t addr);
+void nvt_invalidate_page_cache(void);
+void nvt_fw_cache_free(void);
 int32_t nvt_wait_auto_copy(void);
 int32_t nvt_write_addr(uint32_t addr, uint8_t data);
 /* Caller holds ts->lock for firmware recovery and input-state changes. */
@@ -447,6 +457,7 @@ void nvt_rek_schedule(unsigned int delay_ms);
 int nvt_rek_init(void);
 void nvt_rek_deinit(void);
 void nvt_rek_cancel(void);
+int nvt_diag_mode_reset(void);
 #endif
 #if NVT_TOUCH_ESD_PROTECT
 extern void nvt_esd_check_enable(uint8_t enable);

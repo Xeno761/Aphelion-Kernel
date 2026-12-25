@@ -1126,6 +1126,7 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -ENOMEM, "failed to alloc spi master\n");
 
 	master->auto_runtime_pm = true;
+	master->rt = true;
 	master->dev.of_node = dev->of_node;
 	master->mode_bits = SPI_CPOL | SPI_CPHA | SPI_LSB_FIRST;
 

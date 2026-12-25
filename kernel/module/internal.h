@@ -169,6 +169,18 @@ static inline void print_unloaded_tainted_modules(void)
 }
 #endif /* CONFIG_MODULE_UNLOAD_TAINT_TRACKING */
 
+#ifdef CONFIG_APHELION_NATIVE_MODS
+int aphelion_native_get_module(const char *name, void **out_buf, size_t *out_len);
+void aphelion_native_mark_failed(const char *name);
+#else
+static inline int aphelion_native_get_module(const char *name, void **out_buf,
+					     size_t *out_len)
+{
+	return 0;
+}
+static inline void aphelion_native_mark_failed(const char *name) { }
+#endif
+
 #ifdef CONFIG_MODULE_DECOMPRESS
 int module_decompress(struct load_info *info, const void *buf, size_t size);
 void module_decompress_cleanup(struct load_info *info);

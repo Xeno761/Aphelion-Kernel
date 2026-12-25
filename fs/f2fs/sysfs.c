@@ -317,6 +317,11 @@ static ssize_t f2fs_sbi_show(struct f2fs_attr *a,
 		return len;
 	}
 
+	if (!strcmp(a->attr.name, "critical_task_priority"))
+		return sysfs_emit(buf, "%u\n",
+				sbi->critical_task_priority ?
+				sbi->critical_task_priority : 120);
+
 	if (!strcmp(a->attr.name, "ckpt_thread_ioprio")) {
 		struct ckpt_req_control *cprc = &sbi->cprc_info;
 		int class = IOPRIO_PRIO_CLASS(cprc->ckpt_thread_ioprio);
@@ -414,6 +419,27 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
 out:
 		f2fs_up_write(&sbi->sb_lock);
 		return ret ? ret : count;
+	}
+
+	if (!strcmp(a->attr.name, "critical_task_priority")) {
+		unsigned long prio;
+		long nice;
+		int err;
+
+		if (!capable(CAP_SYS_NICE))
+			return -EPERM;
+		err = kstrtoul(skip_spaces(buf), 0, &prio);
+		if (err)
+			return err;
+		if (prio < 100 || prio > 139)
+			return -EINVAL;
+		nice = (long)prio - 120;
+		sbi->critical_task_priority = (unsigned int)prio;
+		if (sbi->cprc_info.f2fs_issue_ckpt)
+			set_user_nice(sbi->cprc_info.f2fs_issue_ckpt, nice);
+		if (sbi->gc_thread && sbi->gc_thread->f2fs_gc_task)
+			set_user_nice(sbi->gc_thread->f2fs_gc_task, nice);
+		return count;
 	}
 
 	if (!strcmp(a->attr.name, "ckpt_thread_ioprio")) {
@@ -749,13 +775,14 @@ static ssize_t f2fs_sbi_store(struct f2fs_attr *a,
 	ssize_t ret;
 	bool gc_entry = (!strcmp(a->attr.name, "gc_urgent") ||
 					a->struct_type == GC_THREAD);
+	bool thread_entry = !strcmp(a->attr.name, "critical_task_priority");
 
-	if (gc_entry) {
+	if (gc_entry || thread_entry) {
 		if (!down_read_trylock(&sbi->sb->s_umount))
 			return -EAGAIN;
 	}
 	ret = __sbi_store(a, sbi, buf, count);
-	if (gc_entry)
+	if (gc_entry || thread_entry)
 		up_read(&sbi->sb->s_umount);
 
 	return ret;
@@ -917,6 +944,7 @@ F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, data_io_flag, data_io_flag);
 F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, node_io_flag, node_io_flag);
 F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, gc_remaining_trials, gc_remaining_trials);
 F2FS_RW_ATTR(CPRC_INFO, ckpt_req_control, ckpt_thread_ioprio, ckpt_thread_ioprio);
+F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, critical_task_priority, critical_task_priority);
 F2FS_GENERAL_RO_ATTR(dirty_segments);
 F2FS_GENERAL_RO_ATTR(free_segments);
 F2FS_GENERAL_RO_ATTR(ovp_segments);
@@ -1059,6 +1087,7 @@ static struct attribute *f2fs_attrs[] = {
 	ATTR_LIST(node_io_flag),
 	ATTR_LIST(gc_remaining_trials),
 	ATTR_LIST(ckpt_thread_ioprio),
+	ATTR_LIST(critical_task_priority),
 	ATTR_LIST(dirty_segments),
 	ATTR_LIST(free_segments),
 	ATTR_LIST(ovp_segments),

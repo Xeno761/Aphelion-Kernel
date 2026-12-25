@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0
+menu "Re:Kernel"
+
+config REKERNEL
+	bool "Re:Kernel support"
+	depends on ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS && KALLSYMS_ALL && NET && NETFILTER
+	default n
+	help
+	  In-kernel integration of Re:Kernel (https://github.com/Sakion-Team/Re-Kernel).
+	  Hooks the Android Binder, signal and netfilter paths through vendor hooks and
+	  tracepoints to report events to the userspace tombstone daemon over Generic
+	  Netlink. Built into the kernel image so it does not rely on loadable modules.
+
+config REKERNEL_NETWORK
+	bool "Re:Kernel NetReceive unfreeze support"
+	depends on REKERNEL
+	default n
+	help
+	  Retained for configuration compatibility with older Re:Kernel releases.
+	  Network monitoring is always compiled into this driver; userspace opts
+	  in per UID over Generic Netlink.
+
+config REKERNEL_LEGACY_NETLINK
+	bool "Re:Kernel legacy raw-netlink transport"
+	depends on REKERNEL
+	default n
+	help
+	  Use the legacy raw-netlink transport (fixed family units 22-25, USER_PORT 100)
+	  instead of the default Generic Netlink transport. Enable this only for
+	  compatibility with an older userspace daemon that has not been updated to
+	  resolve the "rekernel" Generic Netlink family by name.
+endmenu

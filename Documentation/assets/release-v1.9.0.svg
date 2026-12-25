@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 240" width="1200" height="240" role="img" aria-label="Aphelion Kernel v1.9.0">
+  <defs>
+    <clipPath id="rclip">
+      <rect width="1200" height="240" rx="10"/>
+    </clipPath>
+    <radialGradient id="rbg" cx="25%" cy="50%" r="75%">
+      <stop offset="0%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#090B0F"/>
+    </radialGradient>
+    <radialGradient id="rsun" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F2D184" stop-opacity="0.85"/>
+      <stop offset="30%" stop-color="#D9A441" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#090B0F" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#rclip)">
+    <rect width="1200" height="240" fill="url(#rbg)"/>
+    <g transform="translate(620 124) rotate(-6)">
+      <ellipse cx="0" cy="0" rx="490" ry="96" fill="none" stroke="#EAECEF" stroke-opacity="0.14" stroke-width="1"/>
+      <circle cx="-380" cy="14" r="72" fill="url(#rsun)"/>
+      <circle cx="-380" cy="14" r="4.5" fill="#F2D184"/>
+      <circle cx="490" cy="0" r="4" fill="#EAECEF"/>
+    </g>
+    <g text-anchor="middle" transform="translate(600 0)">
+      <text y="92" fill="#D9A441" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" letter-spacing="3">APHELION KERNEL</text>
+      <text y="148" fill="#F4F5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="56" font-weight="600" letter-spacing="3">v1.9.0</text>
+      <text y="184" fill="#9CA3AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" letter-spacing="2">TB373FU / TB375FC  ·  MT6897  ·  LINUX 6.1.183</text>
+    </g>
+    <rect x="0.5" y="0.5" width="1199" height="239" rx="9.5" fill="none" stroke="#1E242E" stroke-width="1"/>
+  </g>
+</svg>

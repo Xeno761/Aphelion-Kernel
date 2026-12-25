@@ -8,77 +8,147 @@ on:
         required: false
         default: ""
         type: string
-      build_modules:
-        description: "Build in-tree modules (=m) and upload them"
+      mode:
+        description: "Build mode: flashable (unified kernel + 23 native modules + AnyKernel3 ZIP) or image_only"
+        required: true
+        default: "flashable"
+        type: choice
+        options:
+          - flashable
+          - image_only
+      ccache_max_gib:
+        description: "ccache cap in GiB (1-8; default 5; Actions total cache limit is 10 GB)"
         required: false
-        default: true
+        default: "5"
+        type: string
+      full_lto:
+        description: "Build with CONFIG_LTO_CLANG_FULL=y (slower CI, smaller/faster release Image)"
+        required: false
+        default: false
         type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: aphelion-build-${{ github.ref }}
+  group: aphelion-build-${{ github.ref }}-${{ inputs.mode }}
   cancel-in-progress: false
 
 env:
   ARCH: arm64
   SUBARCH: arm64
-  TOOLCHAIN_COMMIT: 425c8149f17c8d9914bf690b4d5abe45a13fb993
-  TOOLCHAIN_NAME: clang-r487747c
-  TOOLCHAIN_DIR: /home/runner/toolchains/clang-r487747c
+  LOCALVERSION: "+"
+  TOOLCHAIN_TAG: "06092026"
+  TOOLCHAIN_NAME: neutron-clang-06092026
+  TOOLCHAIN_SHA256: 531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30
+  TOOLCHAIN_DIR: /home/runner/toolchains/neutron-clang
   CCACHE_DIR: /home/runner/.ccache
-  KBUILD_BUILD_USER: builder
-  KBUILD_BUILD_HOST: wsl
-  TZ: Asia/Kolkata
+  THINLTO_CACHE_DIR: /home/runner/.thinlto-cache
+  KBUILD_BUILD_USER: xenoop
+  KBUILD_BUILD_HOST: aphelion
+  TZ: UTC
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source for lint
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl python3 shellcheck
+          sudo apt-get clean
+
+      - name: Install pinned actionlint
+        run: |
+          set -euo pipefail
+          version="v1.7.7"
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          url="https://github.com/rhysd/actionlint/releases/download/${version}/actionlint_${version#v}_linux_amd64.tar.gz"
+          curl --fail --show-error --location --retry 3 --retry-delay 5 "$url" -o "$archive"
+          echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Validate workflow and build scripts
+        run: |
+          set -euo pipefail
+          actionlint -shellcheck=shellcheck .github/workflows/build.yml
+          shellcheck scripts/build_anykernel_zip.sh scripts/build_aphelion_native.sh scripts/gen_aphelion_native_mods.sh
+          python3 -m py_compile scripts/audit_native_mod.py scripts/extract_vendor_symvers.py
+
   build:
+    needs: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
           submodules: recursive
+          persist-credentials: false
 
-      - name: Prepare build directories and record source identity
+      - name: Prepare build metadata
+        id: prepare
         env:
+          BUILD_MODE_INPUT: ${{ inputs.mode }}
           CHECKED_OUT_REF: ${{ inputs.ref || github.ref }}
+          CCACHE_MAX_GIB_INPUT: ${{ inputs.ccache_max_gib }}
         run: |
           set -euo pipefail
+          case "${BUILD_MODE_INPUT}" in
+            flashable|image_only) ;;
+            *)
+              echo "::error::Unsupported build mode: ${BUILD_MODE_INPUT}"
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "${CCACHE_MAX_GIB_INPUT}" | grep -Eq '^[1-8]$'; then
+            echo "::error::ccache_max_gib must be an integer from 1 to 8"
+            exit 1
+          fi
+          echo "BUILD_MODE=${BUILD_MODE_INPUT}" >> "$GITHUB_ENV"
+          echo "CCACHE_MAX_GIB=${CCACHE_MAX_GIB_INPUT}" >> "$GITHUB_ENV"
           mkdir -p ci-out/logs ci-out/artifacts
+          commit_epoch="$(git log -1 --format=%ct)"
+          build_timestamp="$(TZ=UTC LC_ALL=C date -d "@${commit_epoch}" '+%a %b %d %H:%M:%S UTC %Y')"
           {
             echo "repository=${GITHUB_REPOSITORY}"
             echo "workflow_run_id=${GITHUB_RUN_ID}"
-            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
-            echo "trigger_ref=${GITHUB_REF}"
             echo "checked_out_ref=${CHECKED_OUT_REF}"
+            echo "build_mode=${BUILD_MODE_INPUT}"
             echo "commit=$(git rev-parse HEAD)"
-            echo "commit_short=$(git rev-parse --short HEAD)"
+            echo "commit_short=$(git rev-parse --short=12 HEAD)"
             echo "commit_subject=$(git log -1 --pretty=%s)"
-            echo "commit_date=$(git log -1 --pretty=%cI)"
-            echo "submodules:"
-            git submodule status
+            echo "build_timestamp=${build_timestamp}"
+            echo "source_date_epoch=${commit_epoch}"
           } | tee ci-out/logs/build-info.txt
+          {
+            echo "SOURCE_DATE_EPOCH=${commit_epoch}"
+            echo "KBUILD_BUILD_TIMESTAMP=${build_timestamp}"
+            echo "COMMIT_SHORT=$(git rev-parse --short=12 HEAD)"
+            echo "BUILD_START_EPOCH=$(date +%s)"
+          } >> "$GITHUB_ENV"
 
-      - name: Free disk space and verify storage
+      - name: Free disk space
         run: |
           set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
-          sudo apt-get clean
-          df -h /
-          avail_kb=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
-          avail_gb=$((avail_kb / 1024 / 1024))
-          echo "free_disk_gib_before_build=${avail_gb}" | tee ci-out/logs/disk.txt
-          if [ "$avail_gb" -lt 12 ]; then
-            echo "::error::Only ${avail_gb} GiB free; need at least 12 GiB for kernel build"
-            exit 1
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 25 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
           fi
+          df -h /
 
       - name: Install build dependencies
         run: |
@@ -87,277 +157,254 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev libncurses-dev cpio kmod rsync \
             python3 pahole ccache build-essential ca-certificates curl patch \
-            zip unzip xz-utils zstd 2>&1 | tee ci-out/logs/dependencies.log
+            zip unzip xz-utils zstd tar gzip 2>&1 | tee ci-out/logs/dependencies.log
           sudo apt-get clean
-          {
-            echo "pahole=$(pahole --version 2>&1)"
-            echo "ccache=$(ccache --version | head -1)"
-            echo "python3=$(python3 --version 2>&1)"
-            echo "gcc=$(gcc --version | head -1)"
-          } | tee -a ci-out/logs/build-info.txt
 
       - name: Compute cache keys
         id: cache_keys
         run: |
           set -euo pipefail
-          {
-            echo "week=$(date -u +%G-%V)"
-            echo "config_hash=${{ hashFiles('arch/arm64/configs/aphelion_defconfig', 'arch/arm64/configs/aphelion_release.config') }}"
-          } >> "$GITHUB_OUTPUT"
+          echo "config_hash=${{ hashFiles('arch/arm64/configs/aphelion_defconfig') }}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore pinned Clang toolchain from cache
+      - name: Restore pinned Neutron Clang toolchain from cache
         id: toolchain_cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: /home/runner/toolchains/clang-r487747c
-          key: toolchain-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-425c8149f17c8d9914bf690b4d5abe45a13fb993
+          path: /home/runner/toolchains/neutron-clang
+          key: toolchain-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30
 
-      - name: Download pinned AOSP Clang 17 toolchain
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
+      - name: Download pinned Neutron Clang 06092026 toolchain
+        if: ${{ steps.toolchain_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/clang-r487747c.tar.gz"
-          url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${TOOLCHAIN_COMMIT}/${TOOLCHAIN_NAME}.tar.gz"
-          rm -rf "$TOOLCHAIN_DIR"
-          mkdir -p "$TOOLCHAIN_DIR"
-          echo "url=${url}" | tee ci-out/logs/toolchain.log
+          archive="$RUNNER_TEMP/${TOOLCHAIN_NAME}.tar.zst"
+          url="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${TOOLCHAIN_TAG}/${TOOLCHAIN_NAME}.tar.zst"
           curl --fail --show-error --location --retry 3 --retry-delay 5 "$url" -o "$archive"
-          echo "archive_bytes=$(stat -c%s "$archive")" | tee -a ci-out/logs/toolchain.log
-          sha256sum "$archive" | tee -a ci-out/logs/toolchain.log
-          tar -xzf "$archive" -C "$TOOLCHAIN_DIR"
+          echo "${TOOLCHAIN_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$TOOLCHAIN_DIR"
+          tar --zstd -xf "$archive" -C "$TOOLCHAIN_DIR"
           rm -f "$archive"
 
-      - name: Verify toolchain integrity and version
+      - name: Activate Clang toolchain
         run: |
           set -euo pipefail
-          dest="$TOOLCHAIN_DIR"
-          test -x "$dest/bin/clang"
-          verify_blob() {
-            local path="$1" expected="$2" actual
-            actual=$(git hash-object --no-filters "$path")
-            if [ "$actual" != "$expected" ]; then
-              echo "::error::Toolchain integrity check failed for $path (got $actual, expected $expected)"
-              exit 1
-            fi
-          }
-          # Expected Git blob IDs at pinned commit ${TOOLCHAIN_COMMIT}.
-          verify_blob "$dest/bin/clang" "1c2542d2c8b8c797be8d0820c22d74f0264f3663"
-          verify_blob "$dest/bin/clang++" "1c2542d2c8b8c797be8d0820c22d74f0264f3663"
-          verify_blob "$dest/bin/clang-17" "77f333c6a3d939e208c15967a6fcadef3f18d409"
-          verify_blob "$dest/bin/lld" "8eee497446668da09d12d5b029df56db3744566e"
-          verify_blob "$dest/bin/llvm-ar" "37d0f1abd93556ce72491ef0c747c86071385e40"
-          verify_blob "$dest/bin/llvm-nm" "68c21069ff5027014b882840fdc451b45c8b3752"
-          verify_blob "$dest/bin/llvm-objcopy" "f26a6505cdf5fb210b4096142b14eb67a0f8367b"
-          verify_blob "$dest/bin/llvm-objdump" "76af8d32dad84b2665a51dd779dfd834c49ae833"
-          verify_blob "$dest/bin/llvm-readobj" "c213f96f1069cc0813491f657936f7b0993a8bdd"
-          verify_blob "$dest/bin/llvm-symbolizer" "7608856842076e911358e8b957266ec43d72adcd"
-          verify_blob "$dest/AndroidVersion.txt" "8ce6df48a207c3075fa75a185fbd0f1ac6a05e5c"
-          grep -q 'r487747c' "$dest/AndroidVersion.txt"
-          grep -q '17\.0\.2' "$dest/AndroidVersion.txt"
-          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
-                      llvm-readelf llvm-strip llvm-ranlib; do
-            test -x "$dest/bin/$tool" || { echo "::error::Missing toolchain tool: $tool"; exit 1; }
+          for tool in clang clang++ ld.lld lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readobj llvm-readelf llvm-strip; do
+            test -x "$TOOLCHAIN_DIR/bin/$tool"
           done
-          echo "$dest/bin" >> "$GITHUB_PATH"
-          {
-            "$dest/bin/clang" --version
-            "$dest/bin/ld.lld" --version
-            "$dest/bin/llvm-ar" --version | head -2
-            echo "toolchain_commit=${TOOLCHAIN_COMMIT}"
-            echo "toolchain_name=${TOOLCHAIN_NAME}"
-          } | tee ci-out/logs/toolchain-version.txt
-          "$dest/bin/clang" --version | grep -q 'clang version 17\.0\.2'
-          "$dest/bin/clang" --version | grep -q 'r487747c'
-          "$dest/bin/ld.lld" --version | grep -q 'LLD 17\.0\.2'
-          tee -a ci-out/logs/build-info.txt < ci-out/logs/toolchain-version.txt
+          version="$("$TOOLCHAIN_DIR/bin/clang" --version | head -1)"
+          if ! printf '%s\n' "$version" | grep -Fq "Neutron clang version 24.0.0git"; then
+            echo "::error::Unexpected compiler version: $version"
+            exit 1
+          fi
+          echo "$TOOLCHAIN_DIR/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$version" | tee -a ci-out/logs/build-info.txt
+
+      - name: Save pinned Clang toolchain to cache
+        if: ${{ success() && steps.toolchain_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /home/runner/toolchains/neutron-clang
+          key: toolchain-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: ccache_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-${{ steps.cache_keys.outputs.config_hash }}-
-            ccache-${{ runner.os }}-${{ runner.arch }}-clang-r487747c-
+            ccache-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-
 
-      - name: Configure kernel
+      - name: Restore ThinLTO cache
+        id: thinlto_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /home/runner/.thinlto-cache
+          key: thinlto-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
+          restore-keys: |
+            thinlto-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-
+            thinlto-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-
+
+      - name: Prepare ccache and build parallelism
+        id: ccache_prepare
         run: |
           set -euo pipefail
-          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          export KBUILD_BUILD_TIMESTAMP=""
-          ccache -M 2G >/dev/null
+          mkdir -p "$CCACHE_DIR" "$THINLTO_CACHE_DIR"
+          ccache -M "${CCACHE_MAX_GIB}G" >/dev/null
           ccache -o compression=true >/dev/null
-          ccache -o sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime >/dev/null
-          out="$GITHUB_WORKSPACE/out"
-          echo "ccache_before:" | tee -a ci-out/logs/build-info.txt
-          ccache -s | tee -a ci-out/logs/build-info.txt
-          {
-            echo "config_source=arch/arm64/configs/aphelion_defconfig (matching scripts/build_and_release.sh; aphelion_release.config preserved unchanged)"
-            echo "build_command=make -j\${JOBS} ARCH=arm64 LLVM=1 O=out CC=\"ccache clang\" Image"
-          } >> ci-out/logs/build-info.txt
-          make ARCH=arm64 LLVM=1 O="$out" aphelion_defconfig 2>&1 | tee ci-out/logs/configure.log
-          make ARCH=arm64 LLVM=1 O="$out" olddefconfig 2>&1 | tee -a ci-out/logs/configure.log
-          cp -p "$out/.config" ci-out/artifacts/kernel.config
-          cp -p arch/arm64/configs/aphelion_defconfig ci-out/artifacts/aphelion_defconfig
-          cp -p arch/arm64/configs/aphelion_release.config ci-out/artifacts/aphelion_release.config
-          grep -q '^CONFIG_MODULES=y$' "$out/.config"
-          grep -q '^CONFIG_MODVERSIONS=y$' "$out/.config"
-          grep -q '^CONFIG_MODULE_SIG_SHA1=y$' "$out/.config"
-          grep -q '^CONFIG_MODULE_SIG_HASH="sha1"$' "$out/.config"
-          ! grep -q '^CONFIG_ZERO_CALL_USED_REGS=y$' "$out/.config"
-          ! grep -q '^CONFIG_SLUB_DEBUG=y$' "$out/.config"
-          ! grep -q '^CONFIG_WQ_WATCHDOG=y$' "$out/.config"
-          ! grep -q '^CONFIG_PM_DEBUG=y$' "$out/.config"
-          echo "config_invariants=ok" | tee -a ci-out/logs/build-info.txt
-
-      - name: Build kernel Image
-        run: |
-          set -euo pipefail
-          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          export KBUILD_BUILD_TIMESTAMP=""
-          start=$(date +%s)
-          echo "BUILD_START_EPOCH=$start" >> "$GITHUB_ENV"
+          ccache -o sloppiness=include_file_mtime,include_file_ctime >/dev/null
+          ccache -z >/dev/null
           cpu=$(nproc)
           mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
           mem_gb=$(( (mem_kb + 1024*1024 - 1) / 1024 / 1024 ))
           by_mem=$(( (mem_kb / 1024 - 2048) / 2048 ))
-          [ "$by_mem" -lt 1 ] && by_mem=1
+          if [ "$by_mem" -lt 1 ]; then by_mem=1; fi
           jobs="$cpu"
-          [ "$jobs" -gt "$by_mem" ] && jobs="$by_mem"
+          if [ "$jobs" -gt "$by_mem" ]; then jobs="$by_mem"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
-          {
-            echo "cpu_cores=${cpu}"
-            echo "memory_gib=${mem_gb}"
-            echo "build_jobs=${jobs}"
-            echo "memory_budget=2GiB/job with 2GiB reserve"
-          } | tee -a ci-out/logs/build-info.txt
-          if [ "$mem_gb" -lt 12 ]; then
-            free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
-            if [ "$free_kb" -gt $((20 * 1024 * 1024)) ] && ! swapon --show | grep -q .; then
-              sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
-              sudo chmod 600 /swapfile
-              sudo mkswap /swapfile >/dev/null
-              sudo swapon /swapfile
-              echo "swap=4GiB enabled" | tee -a ci-out/logs/build-info.txt
-            fi
+          echo "build_jobs=${jobs}" | tee -a ci-out/logs/build-info.txt
+          if [ "$mem_gb" -lt 12 ] && ! swapon --show | grep -q .; then
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null
+            sudo swapon /swapfile
           fi
-          free -h
-          df -h /
-          make -j"$jobs" ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" CC="ccache clang" Image 2>&1 | tee ci-out/logs/build.log
-          echo "image_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
 
-      - name: Build kernel modules
-        if: ${{ success() && inputs.build_modules }}
+      - name: Configure kernel
+        id: configure
         run: |
           set -euo pipefail
           export PATH="$TOOLCHAIN_DIR/bin:$PATH"
-          export KBUILD_BUILD_TIMESTAMP=""
           start=$(date +%s)
-          make -j"${BUILD_JOBS:-$(nproc)}" ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" CC="ccache clang" modules 2>&1 | tee -a ci-out/logs/build.log
-          echo "modules_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
-
-      - name: Stage artifacts
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p ci-out/artifacts
           out="$GITHUB_WORKSPACE/out"
-          copy_if_exists() {
-            if [ -f "$1" ]; then cp -p "$1" "$2"; fi
-          }
-          copy_if_exists "$out/arch/arm64/boot/Image" ci-out/artifacts/Image
-          copy_if_exists "$out/System.map" ci-out/artifacts/System.map
-          copy_if_exists "$out/vmlinux.symvers" ci-out/artifacts/vmlinux.symvers
-          copy_if_exists "$out/Module.symvers" ci-out/artifacts/Module.symvers
-          copy_if_exists "$out/.config" ci-out/artifacts/kernel.config
-          copy_if_exists arch/arm64/configs/aphelion_defconfig ci-out/artifacts/aphelion_defconfig
-          copy_if_exists arch/arm64/configs/aphelion_release.config ci-out/artifacts/aphelion_release.config
-          if [ -d "$out" ] && find "$out" -name '*.ko' -print -quit 2>/dev/null | grep -q .; then
-            (cd "$out" && find . -name '*.ko' -print0 | tar --null -czf "$GITHUB_WORKSPACE/ci-out/artifacts/modules.tar.gz" -T -)
+          make ARCH=arm64 LLVM=1 O="$out" aphelion_defconfig 2>&1 | tee ci-out/logs/configure.log
+          if [ "${{ inputs.full_lto }}" = "true" ]; then
+            echo "Enabling CONFIG_LTO_CLANG_FULL=y for release build"
+            ./scripts/config --file "$out/.config" -d LTO_CLANG_THIN -e LTO_CLANG_FULL
           fi
-          if ls ci-out/artifacts >/dev/null 2>&1; then
-            (cd ci-out/artifacts && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
-          fi
+          make ARCH=arm64 LLVM=1 O="$out" olddefconfig 2>&1 | tee -a ci-out/logs/configure.log
+          make ARCH=arm64 LLVM=1 O="$out" syncconfig >/dev/null
+          cfg="$out/.config"
+          for req in \
+            'CONFIG_MODULES=y' \
+            'CONFIG_MODVERSIONS=y' \
+            'CONFIG_APHELION_NATIVE_MODS=y' \
+            'CONFIG_SMP=y' \
+            'CONFIG_PREEMPT_BUILD=y' \
+            'CONFIG_MODULE_UNLOAD=y'; do
+            if ! grep -Fqx "$req" "$cfg"; then
+              echo "::error::Required kernel config missing: $req"
+              exit 1
+            fi
+          done
+          expected_release="$(make -s ARCH=arm64 LLVM=1 O="$out" kernelrelease)"
+          echo "EXPECTED_RELEASE=${expected_release}" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERMAGIC=${expected_release} SMP preempt mod_unload modversions aarch64" >> "$GITHUB_ENV"
+          {
+            echo "kernel_release=${expected_release}"
+            echo "configure_seconds=$(( $(date +%s) - start ))"
+          } | tee -a ci-out/logs/build-info.txt
 
-      - name: Finalize build report
-        if: always()
+      - name: Build Aphelion Kernel and 23 MT6897 Native Modules (unified)
+        id: build_unified
         run: |
           set -euo pipefail
-          mkdir -p ci-out/logs ci-out/artifacts
+          export PATH="$TOOLCHAIN_DIR/bin:$PATH"
+          start=$(date +%s)
+          out="$GITHUB_WORKSPACE/out"
+          OUT="$out" JOBS="${BUILD_JOBS}" PAHOLE_JOBS="${BUILD_JOBS}" CC="ccache clang" \
+            THINLTO_CACHE_DIR="$THINLTO_CACHE_DIR" \
+            scripts/build_aphelion_native.sh --target Image \
+            2>&1 | tee ci-out/logs/build.log
+          ccache -s | tee ci-out/logs/ccache-stats.txt
+          echo "unified_build_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
+
+      - name: Package flashable AnyKernel3 ZIP
+        if: ${{ inputs.mode == 'flashable' }}
+        id: package_ak3
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p ci-out/artifacts/anykernel3
+          rel_tag="${EXPECTED_RELEASE#6.1.183-}"
+          rel_tag="${rel_tag%+}"
+          rel_tag="${rel_tag#aphelion-}"
+          zip_name="Aphelion-Kernel-${rel_tag}-${COMMIT_SHORT}-MT6897.zip"
+          scripts/build_anykernel_zip.sh \
+            --image "${out}/arch/arm64/boot/Image" \
+            --output "ci-out/artifacts/anykernel3/${zip_name}" \
+            --expected-release "${EXPECTED_RELEASE}" \
+            --expected-vermagic "${EXPECTED_VERMAGIC}" \
+            --source-commit "$(git rev-parse HEAD)" \
+            --timestamp "${SOURCE_DATE_EPOCH}" \
+            | tee ci-out/logs/anykernel3-package.txt
+          (cd ci-out/artifacts/anykernel3 && sha256sum -c "${zip_name}.sha256")
+          echo "package_seconds=$(( $(date +%s) - start ))" | tee -a ci-out/logs/build-info.txt
+
+      - name: Stage kernel artifacts
+        if: ${{ success() }}
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p ci-out/artifacts/kernel
+          cp -p "${out}/arch/arm64/boot/Image" ci-out/artifacts/kernel/Image
+          cp -p "${out}/.config" ci-out/artifacts/kernel/kernel.config
+          cp -p ci-out/logs/build-info.txt ci-out/artifacts/kernel/build-info.txt
+          (cd ci-out/artifacts/kernel && sha256sum Image kernel.config build-info.txt > SHA256SUMS)
+
+      - name: Finalize build summary
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-out/logs
           end=$(date +%s)
           start="${BUILD_START_EPOCH:-$end}"
           duration=$((end - start))
-          status="${{ job.status }}"
-          compiler_version="$("$TOOLCHAIN_DIR/bin/clang" --version 2>/dev/null | head -1 || true)"
-          linker_version="$("$TOOLCHAIN_DIR/bin/ld.lld" --version 2>/dev/null | head -1 || true)"
           {
-            echo "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "job_status=${JOB_STATUS}"
             echo "build_duration_seconds=${duration}"
-            echo "job_status=${status}"
-            echo "compiler=${compiler_version}"
-            echo "linker=${linker_version}"
-            "$TOOLCHAIN_DIR/bin/clang" --version 2>/dev/null || true
-            "$TOOLCHAIN_DIR/bin/ld.lld" --version 2>/dev/null || true
-            echo "dtb_dtbo=not applicable: no MT6897 board DTS in arch/arm64/boot/dts; existing release ships boot.img only"
-            echo "install_zip=not applicable: existing packaging workflow has no AnyKernel3/zip installer"
-            echo "ccache_after:"
-            ccache -s 2>&1 || true
-            echo "disk_after:"
-            df -h /
-            if [ -f ci-out/artifacts/Image ]; then
-              echo "image_bytes=$(stat -c%s ci-out/artifacts/Image)"
+            if [ -f ci-out/artifacts/kernel/Image ]; then
+              echo "image_bytes=$(stat -c%s ci-out/artifacts/kernel/Image)"
             fi
           } | tee -a ci-out/logs/build-info.txt
-          cp -f ci-out/logs/build-info.txt ci-out/artifacts/build-info.txt
-          (cd ci-out/artifacts && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name modules.tar.gz -printf '%P\0' | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
-          (cd ci-out/artifacts && sha256sum -c SHA256SUMS) || true
           {
-            echo "## Aphelion Kernel Build"
-            echo "- Status: ${status}"
-            echo "- Commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
-            echo "- Trigger ref: ${GITHUB_REF}"
-            echo "- Compiler: ${compiler_version:-unavailable}"
-            echo "- Build duration: ${duration}s"
-            echo "- Kernel artifacts: Image, System.map, symvers, kernel.config, device configs (successful builds)"
-            echo "- Logs: aphelion-build-logs artifact (always uploaded)"
+            echo "## Aphelion Kernel Build (by XenoOP)"
             echo ""
-            echo '```'
-            ccache -s 2>&1 || true
-            echo '```'
+            echo "- Status: **${JOB_STATUS}**"
+            echo "- Mode: \`${BUILD_MODE:-unknown}\`"
+            echo "- Commit: \`$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)\`"
+            echo "- Release: \`${EXPECTED_RELEASE:-unknown}\`"
+            echo "- Duration: **${duration}s**"
+            echo ""
+            if [ -f ci-out/logs/build.log ]; then
+              echo "### MT6897 Native Modules (23 embedded)"
+              echo '```'
+              grep -E '^(=== AUDIT:|MISSING_CONSUMED_EXPORTS:|missing_import_ns|kCFI shared=|     staged |Image = )' ci-out/logs/build.log || true
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Save ccache
+        if: ${{ always() && steps.ccache_prepare.outcome == 'success' && steps.ccache_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
+
+      - name: Save ThinLTO cache
+        if: ${{ always() && steps.ccache_prepare.outcome == 'success' && steps.thinlto_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /home/runner/.thinlto-cache
+          key: thinlto-${{ runner.os }}-${{ runner.arch }}-neutron-clang-06092026-${{ steps.cache_keys.outputs.config_hash }}-${{ github.run_number }}-${{ github.run_attempt }}
+
+      - name: Upload flashable AnyKernel3 ZIP
+        if: ${{ success() && inputs.mode == 'flashable' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aphelion-anykernel3
+          path: ci-out/artifacts/anykernel3/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload raw kernel Image
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aphelion-kernel
+          path: ci-out/artifacts/kernel/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: aphelion-build-logs
           path: ci-out/logs/
           if-no-files-found: warn
-          retention-days: 30
-
-      - name: Upload kernel image and configuration
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: aphelion-kernel
-          path: |
-            ci-out/artifacts/Image
-            ci-out/artifacts/System.map
-            ci-out/artifacts/vmlinux.symvers
-            ci-out/artifacts/Module.symvers
-            ci-out/artifacts/kernel.config
-            ci-out/artifacts/aphelion_defconfig
-            ci-out/artifacts/aphelion_release.config
-            ci-out/artifacts/build-info.txt
-            ci-out/artifacts/SHA256SUMS
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Upload modules
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: aphelion-modules
-          path: ci-out/artifacts/modules.tar.gz
-          if-no-files-found: ignore
           retention-days: 14

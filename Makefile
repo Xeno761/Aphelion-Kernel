@@ -1014,6 +1014,10 @@ endif
 ifdef CONFIG_LTO_CLANG
 ifdef CONFIG_LTO_CLANG_THIN
 CC_FLAGS_LTO	:= -flto=thin -fsplit-lto-unit
+KBUILD_LDFLAGS	+= --thinlto-jobs=all
+ifneq ($(THINLTO_CACHE_DIR),)
+KBUILD_LDFLAGS	+= --thinlto-cache-dir=$(THINLTO_CACHE_DIR) --thinlto-cache-policy=cache_size_bytes=1g
+endif
 else
 CC_FLAGS_LTO	:= -flto
 endif
@@ -1024,9 +1028,6 @@ CC_FLAGS_LTO	+= -fvisibility=hidden
 else
 CC_FLAGS_LTO	+= -fvisibility=default
 endif
-
-# Limit inlining across translation units to reduce binary size
-KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
 
 # Check for frame size exceeding threshold during prolog/epilog insertion
 # when using lld < 13.0.0.

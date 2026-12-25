@@ -25,11 +25,12 @@ static int proc_dointvec_minmax_sysadmin(struct ctl_table *table, int write,
 static int mtk_wlan_spam_filter_handler(struct ctl_table *table, int write,
 					void *buffer, size_t *lenp, loff_t *ppos)
 {
+	struct ctl_table t = *table;
 	int val = static_key_enabled(&mtk_wlan_spam_filter.key);
 	int ret;
 
-	table->data = &val;
-	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
+	t.data = &val;
+	ret = proc_dointvec_minmax(&t, write, buffer, lenp, ppos);
 	if (ret || !write)
 		return ret;
 

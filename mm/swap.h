@@ -19,6 +19,9 @@ static inline void swap_read_unplug(struct swap_iocb *plug)
 void swap_write_unplug(struct swap_iocb *sio);
 int swap_writepage(struct page *page, struct writeback_control *wbc);
 int __swap_writepage(struct page *page, struct writeback_control *wbc);
+int kcompressd_run(int nid);
+void kcompressd_stop(int nid);
+extern int vm_kcompressd;
 
 /* linux/mm/swap_state.c */
 /* One swap address space for each 64M swap space */
@@ -147,6 +150,15 @@ static inline void clear_shadow_from_swap_cache(int type, unsigned long begin,
 static inline unsigned int folio_swap_flags(struct folio *folio)
 {
 	return 0;
+}
+
+static inline int kcompressd_run(int nid)
+{
+	return 0;
+}
+
+static inline void kcompressd_stop(int nid)
+{
 }
 #endif /* CONFIG_SWAP */
 #endif /* _MM_SWAP_H */

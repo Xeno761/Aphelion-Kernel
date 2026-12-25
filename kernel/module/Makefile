@@ -8,6 +8,23 @@
 KCOV_INSTRUMENT_main.o := n
 
 obj-y += main.o strict_rwx.o
+obj-$(CONFIG_APHELION_NATIVE_MODS) += aphelion_native.o aphelion_native_data.o
+ifdef CONFIG_APHELION_NATIVE_MODS
+CFLAGS_aphelion_native.o += -I$(obj)
+AFLAGS_aphelion_native_data.o += -I$(obj)
+$(obj)/aphelion_native.o: $(obj)/aphelion_native_table.h
+$(obj)/aphelion_native_data.o: $(obj)/aphelion_native_blobs.S
+
+quiet_cmd_aphelion_native_gen = GEN     $@
+      cmd_aphelion_native_gen = $(CONFIG_SHELL) $(srctree)/scripts/gen_aphelion_native_mods.sh \
+		"$(CONFIG_APHELION_NATIVE_MODS_DIR)" "$(obj)" "$(srctree)" && touch $(obj)/.aphelion_native.stamp
+
+$(obj)/.aphelion_native.stamp: FORCE
+	$(call cmd,aphelion_native_gen)
+
+$(obj)/aphelion_native_table.h $(obj)/aphelion_native_blobs.S: $(obj)/.aphelion_native.stamp
+	@:
+endif
 obj-$(CONFIG_MODULE_DECOMPRESS) += decompress.o
 obj-$(CONFIG_MODULE_SIG) += signing.o
 obj-$(CONFIG_MODULE_SIG_PROTECT) += gki_module.o

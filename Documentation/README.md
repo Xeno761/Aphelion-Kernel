@@ -1,19 +1,22 @@
 # Aphelion Kernel Documentation
 
-This directory contains technical documentation, feature specifications, build instructions, and release notes for **Aphelion Kernel** on the **Lenovo Idea Tab Pro (TB373FU / MT6897 / Dimensity 8300)**.
+Documentation for **Aphelion Kernel** on the **Lenovo Idea Tab Pro 12.7 / Xiaoxin Pad Pro 12.7 2025** (`TB373FU` / `TB375FC`, Dimensity 8300 / MT6897).
 
 ## Index
 
-1. [Features & Capabilities](features.md) - Complete technical breakdown of custom features, root integration, security enhancements, and subsystem patches.
-2. [Compilation & Build Guide](build.md) - Instructions for compiling the kernel cleanly using Google AOSP Clang 17, Kbuild incremental optimization, and ccache.
-3. [Flashing & Verification](flashing.md) - Step-by-step procedures for flashing `boot.img` via fastbootd, slot verification, and recovery safeguards.
-4. [Releases & Changelogs](releases/) - Shipped version notes and signing artifacts.
+| Document | Contents |
+| :--- | :--- |
+| [Features & Status](features.md) | Full list of features, defaults, experimental flags, and sysfs/procfs paths. |
+| [Build Guide](build.md) | Toolchain setup, build commands, reproducibility notes, and KMI validation. |
+| [Flashing & Recovery](flashing.md) | AnyKernel3 flashing, fastbootd notes, manual `magiskboot` repack, and rollback. |
+| [Releases](releases/release-v1.9.0.md) | Current release notes and AVB signing assets. |
 
-## System Architecture
+## Platform Summary
 
-- **Target Device:** Lenovo Idea Tab Pro (TB373FU)
-- **SoC:** MediaTek MT6897 (Dimensity 8300)
-- **Base Kernel:** Google Android Common Kernel (ACK) `android14-6.1-lts` 
-- **Architecture:** ARM64 (`aarch64`)
-- **KMI Compliance:** Strict adherence to Android 14 GKI Kernel Module Interface (KMI). Core exported structs in `include/linux/` remain unmodified; custom state overlays use approved `ANDROID_KABI_RESERVE` fields to guarantee full compatibility with stock OEM/vendor prebuilt modules (`.ko`).
-- **Toolchain:** Google AOSP Clang 17 (`clang-r487747c` / LLVM 17.0.2 with PGO+BOLT) with `LLVM=1`.
+- **Devices:** `TB373FU` (Wi-Fi), `TB375FC` (sister `peridot` variant)
+- **SoC / GPU:** MediaTek Dimensity 8300 (`MT6897`) · Mali-G615 MC6 (`r44p1`)
+- **Kernel:** Linux `6.1.183` GKI (originally based on `6.1.138`, `android14-6.1` compatible)
+- **Config:** [`arch/arm64/configs/aphelion_defconfig`](../arch/arm64/configs/aphelion_defconfig)
+- **Toolchain:** Neutron Clang `06092026` (LLVM 24, ThinLTO + ccache)
+- **ABI / KMI:** Core exported structs stay GKI-compatible; custom state uses `ANDROID_KABI_RESERVE` where needed.
+- **In-tree extras:** `Baseband-guard` is vendored in-tree; `KernelSU` is tracked as a submodule.

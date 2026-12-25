@@ -940,18 +940,24 @@ static int32_t nvt_host_cmd_locked(uint8_t *cmd, uint16_t len)
 	if (ret < 0)
 		goto failed;
 	for (i = 0; i < 5; i++) {
+		int poll;
+
 		cmd[0] = EVENT_MAP_HOST_CMD;
 		ret = CTP_SPI_WRITE(ts->client, cmd, len);
 		if (ret < 0)
 			goto failed;
-		msleep(20);
-		ack[0] = EVENT_MAP_HOST_CMD;
-		ack[1] = 0xFF;
-		ret = CTP_SPI_READ(ts->client, ack, sizeof(ack));
-		if (ret < 0)
-			goto failed;
-		if (ack[1] == 0x00)
-			return 0;
+		/* Poll fast (1 ms steps up to 20 ms) so ts->lock isn't held for
+		 * 20 ms blindly after the MCU clears EVENT_MAP_HOST_CMD. */
+		for (poll = 0; poll < 20; poll++) {
+			usleep_range(1000, 1200);
+			ack[0] = EVENT_MAP_HOST_CMD;
+			ack[1] = 0xFF;
+			ret = CTP_SPI_READ(ts->client, ack, sizeof(ack));
+			if (ret < 0)
+				goto failed;
+			if (ack[1] == 0x00)
+				return 0;
+		}
 	}
 	ret = -ETIMEDOUT;
 failed:
@@ -991,7 +997,7 @@ int32_t nvt_ext_cmd_store(uint8_t u8Cmd, uint8_t u8subCmd)
 
 #define NVT_CMD_REK 0x23
 #define NVT_REK_IDLE_MS 250
-#define NVT_REK_MIN_GAP_MS 20000
+#define NVT_REK_MIN_GAP_MS 25000
 #define NVT_REK_RETRY_MS 1500
 #define NVT_REK_RELEASE_DELAY_MS 250
 #define NVT_REK_MAX_RETRIES 40
@@ -1000,6 +1006,7 @@ int32_t nvt_ext_cmd_store(uint8_t u8Cmd, uint8_t u8subCmd)
 static struct proc_dir_entry *NVT_proc_rek_entry;
 static unsigned long nvt_rek_last_activity;
 static unsigned long nvt_rek_last;
+static atomic_t nvt_rek_touches = ATOMIC_INIT(0);
 static uint32_t nvt_rek_count;
 static int nvt_rek_last_ret;
 static unsigned int nvt_rek_retries;
@@ -1008,7 +1015,7 @@ static bool nvt_rek_enabled;
 static bool nvt_rek_periodic;
 static bool nvt_rek_pending;
 static bool nvt_rek_release_armed;
-static unsigned int rek_interval_ms = 30000;  /* Aphelion: self-heal cadence */
+static unsigned int rek_interval_ms = 0;  /* Aphelion: event-driven ReK only by default */
 static DEFINE_MUTEX(nvt_rek_mutex);
 static DEFINE_SPINLOCK(nvt_rek_state_lock);
 static void nvt_rek_work_func(struct work_struct *work);
@@ -1051,15 +1058,17 @@ MODULE_PARM_DESC(rek_interval_ms, "Idle-only periodic ReK: 0 disables; 600000-86
 void nvt_rek_note_activity(void)
 {
 	WRITE_ONCE(nvt_rek_last_activity, jiffies);
+	atomic_inc(&nvt_rek_touches);
 }
 
 void nvt_rek_note_release(void)
 {
 	unsigned long flags;
 	unsigned long last = READ_ONCE(nvt_rek_last);
+	bool due = atomic_read(&nvt_rek_touches) > 0;
 
 	spin_lock_irqsave(&nvt_rek_state_lock, flags);
-	if (nvt_rek_inited && nvt_rek_enabled && nvt_rek_pending &&
+	if (nvt_rek_inited && nvt_rek_enabled && (nvt_rek_pending || due) &&
 	    !nvt_rek_release_armed &&
 	    READ_ONCE(bTouchIsAwake) &&
 	    (!last || time_after_eq(jiffies, last +
@@ -1082,6 +1091,34 @@ static bool nvt_rek_screen_idle(void)
 		return false;
 	return time_after_eq(jiffies, READ_ONCE(nvt_rek_last_activity) +
 			     msecs_to_jiffies(NVT_REK_IDLE_MS));
+}
+
+int nvt_diag_mode_reset(void)
+{
+	int ret;
+
+	if (!ts)
+		return -ENODEV;
+	if (mutex_lock_interruptible(&ts->lock))
+		return -ERESTARTSYS;
+	if (!READ_ONCE(bTouchIsAwake) || ts->fw_update_stat != 1
+#if NVT_PM_WAIT_BUS_RESUME_COMPLETE
+	    || ts->dev_pm_suspend
+#endif
+	) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+	if (nvt_clear_fw_status()) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+	nvt_change_mode(TEST_MODE_2);
+	ret = nvt_check_fw_status();
+	nvt_change_mode(NORMAL_MODE);
+	mutex_unlock(&ts->lock);
+	NVT_LOG("diag mode reset (TEST_MODE_2->NORMAL+HOST_READY): ret=%d\n", ret);
+	return ret;
 }
 
 static int nvt_rek(bool force)
@@ -1112,6 +1149,7 @@ static int nvt_rek(bool force)
 
 	/* Use the locked helper, never recursively lock ts->lock. */
 	ret = nvt_ext_cmd_store_locked(NVT_CMD_REK, 0x00);
+	atomic_set(&nvt_rek_touches, 0);
 	WRITE_ONCE(nvt_rek_last, jiffies ? jiffies : 1);
 	nvt_rek_count++;
 	nvt_rek_last_ret = ret;
@@ -1293,10 +1331,16 @@ static ssize_t nvt_get_pen_id_write(struct file *filp, const char __user *buffer
 
 	NVT_LOG("++\n");
 
-	if(copy_from_user(cmd, buffer, count)) {
-		NVT_ERR("input value error\n");
+	if (count == 0 || count >= sizeof(cmd)) {
+		NVT_ERR("input length invalid (%zu)\n", count);
 		return -EINVAL;
 	}
+
+	if (copy_from_user(cmd, buffer, count)) {
+		NVT_ERR("input value error\n");
+		return -EFAULT;
+	}
+	cmd[count] = '\0';
 
 	if (kstrtouint(cmd, 0, &tmp)) {
 		NVT_ERR("kstrtouint error\n");
@@ -1560,7 +1604,9 @@ static ssize_t nvt_game_mode_store(struct file *file, const char *buffer, size_t
 	char dbg[10] = { 0 };
 	uint8_t state;
 	int ret;
-	
+
+	if (!count)
+		return -EINVAL;
 	ret = copy_from_user(dbg, (uint8_t *) buffer, sizeof(uint8_t));
 	if (ret)
 		return -EINVAL;

@@ -1303,6 +1303,10 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
+#ifdef CONFIG_SCHED_BORE
+extern unsigned int sched_bore;
+#endif
+
 static void set_load_weight(struct task_struct *p, bool update_load)
 {
 	int prio = p->static_prio - MAX_RT_PRIO;
@@ -1316,6 +1320,15 @@ static void set_load_weight(struct task_struct *p, bool update_load)
 		load->inv_weight = WMULT_IDLEPRIO;
 		return;
 	}
+
+#ifdef CONFIG_SCHED_BORE
+	if (p->sched_class == &fair_sched_class) {
+		if (likely(sched_bore))
+			prio = min_t(int, 39, prio + (u8)p->se._bore_pad);
+		else
+			p->se._bore_pad = 0;
+	}
+#endif
 
 	/*
 	 * SCHED_OTHER tasks have to update their load when changing their
@@ -1343,7 +1356,7 @@ static void set_load_weight(struct task_struct *p, bool update_load)
 static DEFINE_MUTEX(uclamp_mutex);
 
 /* Max allowed minimum utilization */
-static unsigned int __maybe_unused sysctl_sched_uclamp_util_min = 0;
+static unsigned int __maybe_unused sysctl_sched_uclamp_util_min = SCHED_CAPACITY_SCALE;
 
 /* Max allowed maximum utilization */
 static unsigned int __maybe_unused sysctl_sched_uclamp_util_max = SCHED_CAPACITY_SCALE;
@@ -1847,8 +1860,6 @@ static int sysctl_sched_uclamp_handler(struct ctl_table *table, int write,
 	if (!write)
 		goto done;
 
-/* Clamp check removed: allow full dynamic scaling */
-
 	if (sysctl_sched_uclamp_util_min > sysctl_sched_uclamp_util_max ||
 	    sysctl_sched_uclamp_util_max > SCHED_CAPACITY_SCALE	||
 	    sysctl_sched_uclamp_util_min_rt_default > SCHED_CAPACITY_SCALE) {
@@ -2077,8 +2088,6 @@ static void __init init_uclamp(void)
 		root_task_group.uclamp[clamp_id] = uc_max;
 #endif
 	}
-
-	static_branch_enable(&sched_uclamp_used);
 }
 
 #else /* CONFIG_UCLAMP_TASK */
@@ -4675,6 +4684,7 @@ void __init sched_init_bore(void) {
 	init_task.se.prev_burst_penalty = 0;
 	init_task.se.curr_burst_penalty = 0;
 	init_task.se.burst_penalty = 0;
+	init_task.se._bore_pad = 0;
 }
 
 void inline sched_fork_bore(struct task_struct *p) {
@@ -4685,6 +4695,11 @@ void inline sched_fork_bore(struct task_struct *p) {
 	p->group_burst_last_cached = 0;
 	p->se.burst_time = 0;
 	p->se.curr_burst_penalty = 0;
+	p->se._bore_pad = 0;
+}
+
+static inline bool task_is_inheritable(struct task_struct *p) {
+	return p->sched_class == &fair_sched_class;
 }
 
 static u32 count_child_tasks(struct task_struct *p) {
@@ -4695,11 +4710,15 @@ static u32 count_child_tasks(struct task_struct *p) {
 }
 
 static inline bool child_burst_cache_expired(struct task_struct *p, u64 now) {
-	return (p->child_burst_last_cached + sched_burst_cache_lifetime < now);
+	u64 expiration_time =
+		p->child_burst_last_cached + sched_burst_cache_lifetime;
+	return ((s64)(expiration_time - now) < 0);
 }
 
 static inline bool group_burst_cache_expired(struct task_struct *p, u64 now) {
-	return (p->group_burst_last_cached + sched_burst_cache_lifetime < now);
+	u64 expiration_time =
+		p->group_burst_last_cached + sched_burst_cache_lifetime;
+	return ((s64)(expiration_time - now) < 0);
 }
 
 static void __update_child_burst_cache(
@@ -4717,6 +4736,8 @@ static void update_child_burst_cache(struct task_struct *p, u64 now) {
 	u32 sum = 0;
 
 	list_for_each_entry(child, &p->children, sibling) {
+		if (!task_is_inheritable(child))
+			continue;
 		cnt++;
 		sum += child->se.burst_penalty;
 	}
@@ -4736,6 +4757,8 @@ static void update_child_burst_cache_atavistic(
 			dec = list_first_entry(&dec->children, struct task_struct, sibling);
 		
 		if (!dcnt || !depth) {
+			if (!task_is_inheritable(dec))
+				continue;
 			cnt++;
 			sum += dec->se.burst_penalty;
 		} else {
@@ -4759,6 +4782,8 @@ static void update_group_burst_cache(struct task_struct *p, u64 now) {
 	u16 avg = 0;
 
 	for_each_thread(p, member) {
+		if (!task_is_inheritable(member))
+			continue;
 		cnt++;
 		sum += member->se.burst_penalty;
 	}
@@ -4777,7 +4802,7 @@ static void fork_burst_penalty(struct task_struct *p) {
 	u32 cnt = 0, sum = 0;
 	u16 burst_cache;
 
-	if (likely(sched_bore)) {
+	if (likely(sched_bore) && task_is_inheritable(p)) {
 		read_lock(&tasklist_lock);
 
 		if (forked_task_is_process(p)) {
@@ -4804,8 +4829,13 @@ static void fork_burst_penalty(struct task_struct *p) {
 
 		read_unlock(&tasklist_lock);
 		se->prev_burst_penalty = max(se->prev_burst_penalty, burst_cache);
+	} else {
+		se->prev_burst_penalty = 0;
 	}
 	se->burst_penalty = se->prev_burst_penalty;
+	se->_bore_pad = likely(sched_bore) ? (se->burst_penalty >> 2) : 0;
+	if (p->sched_class == &fair_sched_class && !task_has_idle_policy(p))
+		set_load_weight(p, false);
 }
 #endif // CONFIG_SCHED_BORE
 
@@ -7563,8 +7593,16 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 			p->dl.pi_se = &p->dl;
 		else if (rt_prio(oldprio))
 			p->rt.timeout = 0;
-		else if (!task_has_idle_policy(p))
-			reweight_task(p, prio - MAX_RT_PRIO);
+		else if (!task_has_idle_policy(p)) {
+			int fair_prio = prio - MAX_RT_PRIO;
+#ifdef CONFIG_SCHED_BORE
+			if (likely(sched_bore))
+				fair_prio = min_t(int, 39, fair_prio + (u8)p->se._bore_pad);
+			else
+				p->se._bore_pad = 0;
+#endif
+			reweight_task(p, fair_prio);
+		}
 	}
 
 	__setscheduler_prio(p, prio);
@@ -10302,7 +10340,7 @@ void __init sched_init(void)
 
 #ifdef CONFIG_SCHED_BORE
 	sched_init_bore();
-	printk(KERN_INFO "BORE (Burst-Oriented Response Enhancer) CPU Scheduler modification 3.1.4 by Masahito Suzuki");
+	printk(KERN_INFO "BORE (Burst-Oriented Response Enhancer) CPU Scheduler modification 5.1.0-aphelion by Masahito Suzuki\n");
 #endif // CONFIG_SCHED_BORE
 
 	wait_bit_init();

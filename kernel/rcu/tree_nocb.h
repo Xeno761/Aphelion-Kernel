@@ -250,6 +250,7 @@ static bool wake_nocb_gp(struct rcu_data *rdp, bool force)
  */
 #define LAZY_FLUSH_JIFFIES (10 * HZ)
 static unsigned long jiffies_till_flush = LAZY_FLUSH_JIFFIES;
+module_param(jiffies_till_flush, ulong, 0444);
 
 #ifdef CONFIG_RCU_LAZY
 // To be called only from test code.
@@ -1330,9 +1331,8 @@ lazy_rcu_shrink_scan(struct shrinker *shrink, struct shrink_control *sc)
 		WRITE_ONCE(rdp->lazy_len, 0);
 		rcu_nocb_unlock_irqrestore(rdp, flags);
 		wake_nocb_gp(rdp, false);
-		sc->nr_to_scan -= _count;
 		count += _count;
-		if (sc->nr_to_scan <= 0)
+		if (count >= sc->nr_to_scan)
 			break;
 	}
 	return count ? count : SHRINK_STOP;

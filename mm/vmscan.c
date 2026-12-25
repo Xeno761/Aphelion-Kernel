@@ -143,6 +143,15 @@ struct scan_control {
 	/* The file folios on the current node are dangerously low */
 	unsigned int file_is_tiny:1;
 
+	/* The anonymous pages on the current node are below vm.anon_min_ratio */
+	unsigned int anon_below_min:1;
+
+	/* The clean file pages on the current node are below vm.clean_low_ratio */
+	unsigned int clean_below_low:1;
+
+	/* The clean file pages on the current node are below vm.clean_min_ratio */
+	unsigned int clean_below_min:1;
+
 	/* Always discard instead of demoting to lower tier memory */
 	unsigned int no_demotion:1;
 
@@ -197,6 +206,15 @@ struct scan_control {
  * From 0 .. 200.  Higher means more swappy.
  */
 int vm_swappiness = 60;
+
+bool sysctl_workingset_protection __read_mostly = true;
+u8 sysctl_anon_min_ratio __read_mostly = 15;
+u8 sysctl_clean_low_ratio __read_mostly = 10;
+u8 sysctl_clean_min_ratio __read_mostly = 3;
+static u64 sysctl_anon_min_ratio_kb __read_mostly;
+static u64 sysctl_clean_low_ratio_kb __read_mostly;
+static u64 sysctl_clean_min_ratio_kb __read_mostly;
+static u64 workingset_protection_prev_totalram __read_mostly;
 
 static void set_task_reclaim_state(struct task_struct *task,
 				   struct reclaim_state *rs)
@@ -1722,6 +1740,10 @@ retry:
 		if (!sc->may_unmap && folio_mapped(folio))
 			goto keep_locked;
 
+		if (folio_is_file_lru(folio) ? sc->clean_below_min :
+		    (sc->anon_below_min && !sc->clean_below_min))
+			goto keep_locked;
+
 		/* folio_update_gen() tried to promote this page? */
 		if (lru_gen_enabled() && !ignore_references &&
 		    folio_mapped(folio) && folio_test_referenced(folio))
@@ -3070,6 +3092,11 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
 		goto out;
 	}
 
+	if (sc->clean_below_low || sc->clean_below_min) {
+		scan_balance = SCAN_ANON;
+		goto out;
+	}
+
 	trace_android_rvh_set_balance_anon_file_reclaim(&balance_anon_file_reclaim);
 
 	/*
@@ -3219,7 +3246,85 @@ out:
 			BUG();
 		}
 
+		if (file ? sc->clean_below_min : sc->anon_below_min)
+			scan = 0;
+
 		nr[lru] = scan;
+	}
+}
+
+int vm_workingset_protection_update_handler(struct ctl_table *table, int write,
+		void *buffer, size_t *lenp, loff_t *ppos)
+{
+	int ret = proc_dou8vec_minmax(table, write, buffer, lenp, ppos);
+
+	if (ret || !write)
+		return ret;
+
+	workingset_protection_prev_totalram = 0;
+	return 0;
+}
+
+static void prepare_workingset_protection(pg_data_t *pgdat, struct scan_control *sc)
+{
+	unsigned long node_mem_total;
+	struct sysinfo i;
+
+	if (!READ_ONCE(sysctl_workingset_protection)) {
+		sc->anon_below_min = 0;
+		sc->clean_below_low = 0;
+		sc->clean_below_min = 0;
+		return;
+	}
+
+	if (likely(sysctl_anon_min_ratio ||
+		   sysctl_clean_low_ratio ||
+		   sysctl_clean_min_ratio)) {
+#ifdef CONFIG_NUMA
+		si_meminfo_node(&i, pgdat->node_id);
+#else
+		si_meminfo(&i);
+#endif
+		node_mem_total = i.totalram;
+
+		if (unlikely(workingset_protection_prev_totalram != node_mem_total)) {
+			sysctl_anon_min_ratio_kb =
+				node_mem_total * sysctl_anon_min_ratio / 100;
+			sysctl_clean_low_ratio_kb =
+				node_mem_total * sysctl_clean_low_ratio / 100;
+			sysctl_clean_min_ratio_kb =
+				node_mem_total * sysctl_clean_min_ratio / 100;
+			workingset_protection_prev_totalram = node_mem_total;
+		}
+	}
+
+	if (sysctl_anon_min_ratio && sc->priority > DEF_PRIORITY / 2) {
+		unsigned long reclaimable_anon =
+			node_page_state(pgdat, NR_ACTIVE_ANON) +
+			node_page_state(pgdat, NR_INACTIVE_ANON) +
+			node_page_state(pgdat, NR_ISOLATED_ANON);
+
+		sc->anon_below_min = reclaimable_anon < sysctl_anon_min_ratio_kb;
+	} else {
+		sc->anon_below_min = 0;
+	}
+
+	if ((sysctl_clean_low_ratio || sysctl_clean_min_ratio) &&
+	    sc->priority > DEF_PRIORITY / 2 &&
+	    can_reclaim_anon_pages(sc->target_mem_cgroup, pgdat->node_id, sc)) {
+		unsigned long reclaimable_file =
+			node_page_state(pgdat, NR_ACTIVE_FILE) +
+			node_page_state(pgdat, NR_INACTIVE_FILE) +
+			node_page_state(pgdat, NR_ISOLATED_FILE);
+		unsigned long dirty = node_page_state(pgdat, NR_FILE_DIRTY);
+		unsigned long clean = likely(reclaimable_file > dirty) ?
+				      reclaimable_file - dirty : 0;
+
+		sc->clean_below_low = clean < sysctl_clean_low_ratio_kb;
+		sc->clean_below_min = clean < sysctl_clean_min_ratio_kb;
+	} else {
+		sc->clean_below_low = 0;
+		sc->clean_below_min = 0;
 	}
 }
 
@@ -4604,8 +4709,8 @@ static bool lruvec_is_reclaimable(struct lruvec *lruvec, struct scan_control *sc
 	return !mem_cgroup_below_min(memcg);
 }
 
-/* to protect the working set of the last N jiffies */
-static unsigned long lru_gen_min_ttl __read_mostly;
+/* to protect the working set of the last N jiffies (default 1000 ms for UI/blur) */
+static unsigned long lru_gen_min_ttl __read_mostly = HZ;
 
 static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
@@ -5148,8 +5253,14 @@ static int isolate_folios(struct lruvec *lruvec, struct scan_control *sc, int sw
 	 * available from the same generation, interpret swappiness 1 as file
 	 * first and 200 as anon first.
 	 */
-	if (!swappiness)
+	if (sc->clean_below_min && swappiness)
+		type = LRU_GEN_ANON;
+	else if (!swappiness)
 		type = LRU_GEN_FILE;
+	else if (sc->anon_below_min)
+		type = LRU_GEN_FILE;
+	else if (sc->clean_below_low)
+		type = LRU_GEN_ANON;
 	else if (min_seq[LRU_GEN_ANON] < min_seq[LRU_GEN_FILE])
 		type = LRU_GEN_ANON;
 	else if (swappiness == 1)
@@ -5439,6 +5550,106 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 	return nr_to_scan < 0;
 }
 
+
+/*
+ * KMI-safe async slab reclaim offload (kshrink_slabd).
+ * Zero struct pglist_data / struct shrinker changes.
+ * Only offloads global (memcg == NULL) non-urgent direct reclaim onto
+ * cores 0..nr_cpu_ids-2 (keeping the Prime core free for foreground UI/games).
+ */
+struct kshrink_slabd_req {
+	gfp_t gfp_mask;
+	int nid;
+	int priority;
+};
+
+static struct task_struct *kshrink_slabd_task;
+static wait_queue_head_t kshrink_slabd_wait;
+static atomic_t kshrink_slabd_pending = ATOMIC_INIT(0);
+static DEFINE_SPINLOCK(kshrink_slabd_lock);
+static struct kshrink_slabd_req kshrink_slabd_req;
+
+static bool kshrink_slabd_offload(gfp_t gfp_mask, int nid,
+				  struct mem_cgroup *memcg, int priority)
+{
+	unsigned long flags;
+
+	if (unlikely(!READ_ONCE(kshrink_slabd_task)))
+		return false;
+	if (current_is_kswapd() || (current->flags & PF_MEMALLOC))
+		return false;
+	if (priority <= DEF_PRIORITY / 2)
+		return false;
+	if (!gfpflags_allow_blocking(gfp_mask))
+		return false;
+	if (memcg && !mem_cgroup_is_root(memcg))
+		return false;
+
+	spin_lock_irqsave(&kshrink_slabd_lock, flags);
+	kshrink_slabd_req.gfp_mask = gfp_mask;
+	kshrink_slabd_req.nid = nid;
+	kshrink_slabd_req.priority = priority;
+	spin_unlock_irqrestore(&kshrink_slabd_lock, flags);
+
+	if (!atomic_xchg(&kshrink_slabd_pending, 1))
+		wake_up_interruptible(&kshrink_slabd_wait);
+	return true;
+}
+
+static int kshrink_slabd_fn(void *data)
+{
+	struct reclaim_state rs = { 0 };
+	struct kshrink_slabd_req req;
+	unsigned long flags;
+
+	current->flags |= PF_MEMALLOC | PF_KSWAPD;
+	current->reclaim_state = &rs;
+
+	while (!kthread_should_stop()) {
+		wait_event_interruptible(kshrink_slabd_wait,
+					 atomic_read(&kshrink_slabd_pending) ||
+					 kthread_should_stop());
+		if (kthread_should_stop())
+			break;
+
+		atomic_set(&kshrink_slabd_pending, 0);
+		spin_lock_irqsave(&kshrink_slabd_lock, flags);
+		req = kshrink_slabd_req;
+		spin_unlock_irqrestore(&kshrink_slabd_lock, flags);
+
+		shrink_slab(req.gfp_mask, req.nid, NULL, req.priority);
+		rs.reclaimed_slab = 0;
+	}
+
+	current->reclaim_state = NULL;
+	return 0;
+}
+
+static int __init kshrink_slabd_init(void)
+{
+	struct cpumask mask;
+
+	init_waitqueue_head(&kshrink_slabd_wait);
+	kshrink_slabd_task = kthread_run(kshrink_slabd_fn, NULL, "kshrink_slabd");
+	if (IS_ERR(kshrink_slabd_task)) {
+		pr_warn("kshrink_slabd: failed to start (%ld)\n",
+			PTR_ERR(kshrink_slabd_task));
+		kshrink_slabd_task = NULL;
+		return 0;
+	}
+
+	/* Keep kshrink_slabd off the highest-indexed Prime core on SMP. */
+	if (num_possible_cpus() > 1) {
+		cpumask_copy(&mask, cpu_possible_mask);
+		cpumask_clear_cpu(cpumask_last(&mask), &mask);
+		set_cpus_allowed_ptr(kshrink_slabd_task, &mask);
+	}
+
+	pr_info("kshrink_slabd: async global slab reclaim enabled\n");
+	return 0;
+}
+late_initcall(kshrink_slabd_init);
+
 static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 {
 	bool success;
@@ -5447,6 +5658,8 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 	int seg = lru_gen_memcg_seg(lruvec);
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
+
+	prepare_workingset_protection(pgdat, sc);
 
 	/* see the comment on MEMCG_NR_GENS */
 	if (!lruvec_is_sizable(lruvec, sc))
@@ -5467,7 +5680,8 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 
 	success = try_to_shrink_lruvec(lruvec, sc);
 
-	shrink_slab(sc->gfp_mask, pgdat->node_id, memcg, sc->priority);
+	if (!kshrink_slabd_offload(sc->gfp_mask, pgdat->node_id, memcg, sc->priority))
+		shrink_slab(sc->gfp_mask, pgdat->node_id, memcg, sc->priority);
 
 	if (!sc->proactive)
 		vmpressure(sc->gfp_mask, memcg, false, sc->nr_scanned - scanned,
@@ -6587,8 +6801,10 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
 
 		shrink_lruvec(lruvec, sc);
 
-		shrink_slab(sc->gfp_mask, pgdat->node_id, memcg,
-			    sc->priority);
+		if (!kshrink_slabd_offload(sc->gfp_mask, pgdat->node_id, memcg,
+					   sc->priority))
+			shrink_slab(sc->gfp_mask, pgdat->node_id, memcg,
+				    sc->priority);
 
 		/* Record the group's reclaim efficiency */
 		if (!sc->proactive)
@@ -6613,6 +6829,8 @@ static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 	}
 
 	target_lruvec = mem_cgroup_lruvec(sc->target_mem_cgroup, pgdat);
+
+	prepare_workingset_protection(pgdat, sc);
 
 again:
 	memset(&sc->nr, 0, sizeof(sc->nr));
@@ -8016,6 +8234,8 @@ void kswapd_run(int nid)
 			BUG_ON(system_state < SYSTEM_RUNNING);
 			pr_err("Failed to start kswapd on node %d\n", nid);
 			pgdat->kswapd = NULL;
+		} else {
+			kcompressd_run(nid);
 		}
 	}
 	pgdat_kswapd_unlock(pgdat);
@@ -8043,6 +8263,7 @@ void kswapd_stop(int nid)
 		kthread_stop(kswapd);
 		pgdat->kswapd = NULL;
 	}
+	kcompressd_stop(nid);
 	pgdat_kswapd_unlock(pgdat);
 }
 

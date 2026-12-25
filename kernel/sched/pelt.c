@@ -479,16 +479,16 @@ __read_mostly unsigned int sched_pelt_lshift = 1;
 
 #ifdef CONFIG_SYSCTL
 #include <trace/hooks/sched.h>
+static DEFINE_MUTEX(pelt_mult_mutex);
 static unsigned int sysctl_sched_pelt_multiplier = 2;
 
 int sched_pelt_multiplier(struct ctl_table *table, int write, void *buffer,
 			  size_t *lenp, loff_t *ppos)
 {
-	static DEFINE_MUTEX(mutex);
 	unsigned int old;
 	int ret;
 
-	mutex_lock(&mutex);
+	mutex_lock(&pelt_mult_mutex);
 	old = sysctl_sched_pelt_multiplier;
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
 	if (ret)
@@ -516,8 +516,34 @@ int sched_pelt_multiplier(struct ctl_table *table, int write, void *buffer,
 undo:
 	sysctl_sched_pelt_multiplier = old;
 done:
-	mutex_unlock(&mutex);
+	mutex_unlock(&pelt_mult_mutex);
 
+	return ret;
+}
+
+unsigned int sched_pelt_get_multiplier(void)
+{
+	return READ_ONCE(sysctl_sched_pelt_multiplier);
+}
+
+int sched_pelt_set_multiplier(unsigned int mult)
+{
+	unsigned int old;
+	int ret = 0;
+
+	if (mult != 1 && mult != 2 && mult != 4)
+		return -EINVAL;
+
+	mutex_lock(&pelt_mult_mutex);
+	old = READ_ONCE(sysctl_sched_pelt_multiplier);
+	if (old != mult) {
+		trace_android_vh_sched_pelt_multiplier(old, mult, &ret);
+		if (!ret) {
+			WRITE_ONCE(sysctl_sched_pelt_multiplier, mult);
+			WRITE_ONCE(sched_pelt_lshift, mult >> 1);
+		}
+	}
+	mutex_unlock(&pelt_mult_mutex);
 	return ret;
 }
 
@@ -538,4 +564,14 @@ static int __init sched_pelt_sysctl_init(void)
 	return 0;
 }
 late_initcall(sched_pelt_sysctl_init);
+#else
+unsigned int sched_pelt_get_multiplier(void)
+{
+	return 1;
+}
+
+int sched_pelt_set_multiplier(unsigned int mult)
+{
+	return -ENOSYS;
+}
 #endif

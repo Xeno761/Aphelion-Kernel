@@ -1,94 +1,18 @@
-# Aphelion Kernel Changelog
+# Changelog
 
-All notable changes, architectural improvements, and release notes for the **Aphelion Kernel** (Lenovo Idea Tab Pro | TB373FU | MediaTek MT6897 / Dimensity 8300) are documented in this file.
+Everything below is verified directly against `aphelion_defconfig` and source defaults.
 
----
+## v1.9.0 — Changes Since v1.8.0
 
-## [v1.4.0] - 2026-11-10 — The "Hyper-Smooth & Armored" Release
+- **MT6897 modules:** Integrated 23 native modules in-tree against the stock ABI and kCFI baseline (`task_turbo.ko` and `mtk_gpufreq_wrapper.ko` remain stock).
+- **GPU:** Switched `mali_kbase_mt6897_r44` to a release build (`CONFIG_MALI_DEBUG=n`), trimmed debug options, enabled `ADAPTIVE_POWER_POLICY` and `GLB_PWROFF_TIMEOUT`, and enabled `GPU_DVFS_ASYNC` as experimental.
+- **Touch & stylus (`driver/nt36xxx.c`):** Wake diag-mode reset, activity-gated periodic recalibration (idle-safe, palm rejection kept), pen-exit refresh, and bounded awake-error contact/pen release (after 3 consecutive errors).
+- **Memory & ZRAM:** Enabled `CONFIG_ARM64_CONTPTE=y` (with `CVE-2026-99875` and `CVE-2026-43486` fixes), `kcompressd` (default `24`), `kshrink_slabd` (off Prime core), `le9uo` (`15 / 10 / 3` with OOM/boot guards), `KSM smart_scan` (default `1`), `watermark_boost_factor=0`, `watermark_scale_factor=40`, `compaction_proactiveness=0`, `zstd 1.5.7`, `LZ4KD` (default), `LZ4KDR` v1.5, OnePlus `6.1.118` `lz4armv8.S` NEON, and `ZRAM-IR` v1.4 (default `1`).
+- **Scheduler & profiles:** 144 Hz CFS granularity (`4 ms / 0.5 ms / 0.5 ms / 0.3 ms`), `CACHE_HOT_BUDDY=false`, `aphelion_profile` notifier wired to `sugov_ext` margins and `ged` DCS, `powerhal_cpu_ctrl` `freq_qos_add_request()` fix and edge-triggered ADPF headroom gating, and optional `cpufreq_bouncing` (`enable=0`).
+- **Storage:** `F2FS` `critical_task_priority` (`s_umount`-protected), UFS clock gating `20 ms`, WriteBooster `40%`, and backported EROFS buffer resize fix.
+- **Networking & system:** `BBRv3` (default) with optional `TCP_PLB` (`0`), `HTCP`/`DCTCP`, `TFO=3`, `tcp_mtu_probing=1`, ARM64 Crypto CE (`AES_CCM`, `SHA1`, `SHA3`, `NHPOLY1305_NEON`), `CONFIG_SUSPEND_SKIP_SYNC=y`, opt-in RCU Boeffla wakelock blocker, RCU lazy shrink fix, and `kasan=off` runtime guard.
+- **Build pipeline:** Switched to Neutron Clang `06092026` (LLVM 24, ThinLTO + ccache) and set `CONFIG_LOCALVERSION="-aphelion-v1.9.0"`.
 
-Aphelion **v1.4.0** is the most comprehensive feature and performance upgrade delivered to the Lenovo Idea Tab Pro. It combines advanced upstream CPU scheduling, dual-tier memory compression, modern exploit hardening, and kernel-level Windows gaming acceleration—while strictly preserving 100% stock hardware and vendor module stability.
+## v1.8.0 (Baseline)
 
-### ⚡ Liquid Smoothness & Display Responsiveness (144Hz)
-- **BORE (Burst-Oriented Response Enhancer) CPU Scheduler v5.4.4:**
-  - Backported upstream BORE scheduler into Android Common Kernel 6.1 LTS via KABI reserved fields.
-  - Automatically scores task burstiness: prioritizes interactive UI threads, touch events, and window management while gently deprioritizing batch background workloads.
-  - Swipes, animations, and multitasking remain completely stutter-free even under heavy background I/O.
-- **144Hz Real-Time Utilization Floor (`sched_util_clamp_min_rt_default=768`):**
-  - SurfaceFlinger and display compositor pipelines run as Real-Time (`SCHED_FIFO`/`SCHED_RR`).
-  - Stock OEM defaults allowed the CPU to drop to 0% frequency floor during frame composition, causing micro-stutters during 144Hz refresh intervals (6.94ms frame budget).
-  - Enforces a permanent 75% minimum frequency floor (768/1024) exclusively during RT frame rendering, clamped against OEM userspace resets.
-  - **Result:** Frame jank rate drops to **0.09%** with a steady **5ms** frame latency.
-- **PELT 4x Frequency Ramp-Up Multiplier (`sched_pelt_multiplier = 4`):**
-  - Halves the PELT accumulation window from 32ms down to 8ms, scaling CPU frequencies to peak performance 4x faster upon touch input.
-- **TEO (Timer Events Oriented) Cpuidle Governor with Utilization-Awareness:**
-  - Prioritized as default CPU idle governor. Prevents Dimensity 8300 cores from falling into deep 4.4ms sleep C-states when user touch or frame rendering is active.
-
-### 🧠 Memory Modernization: Monolithic Dual-Tier ZRAM Recompression
-- **Built-in Monolithic ZRAM & zsmalloc:**
-  - Converted `CONFIG_ZRAM=y` and `CONFIG_ZSMALLOC=y` into core `vmlinux` drivers for instant initialization at early boot.
-- **Dual-Tier Multi-Stream Recompression (LZ4 + ZSTD):**
-  - Backported complete 11-patch multi-stream series from Linux upstream (Sergey Senozhatsky & Alexey Romanov).
-  - **Tier 1 (Active Apps):** Blazing-fast **LZ4** handles real-time memory pressure with near-zero latency.
-  - **Tier 2 (Idle Background Apps):** High-density **ZSTD** automatically re-compresses cold idle pages when the tablet is inactive, saving up to 40% more physical RAM.
-  - **Dynamic Stream Support:** Sysfs recompression triggers (`recomp_algorithm` and `recompress`) allow userspace and memory managers to reclaim memory on demand without lag.
-
-### 🛡️ Fortress Defense: 16-Way SLAB Heap Spraying Randomization
-- **`CONFIG_RANDOM_KMALLOC_CACHES=y` (Backported from Linux 6.6):**
-  - Standard Linux allocates kernel heap memory into predictable contiguous caches (`kmalloc-32`, `kmalloc-64`, etc.). Use-After-Free (UAF) and heap-spraying exploits exploit this predictability.
-  - Aphelion introduces 16 cryptographically randomized sub-caches per size class (`kmalloc-rnd-01` through `kmalloc-rnd-16`).
-  - Each allocation is salted by `caller_address ^ random_seed`, making memory layouts mathematically unpredictable for attackers.
-  - 100% KMI-safe: vendor hardware drivers retain their standard cache pointers without any risk of memory misalignment.
-
-### 🎮 PC Gaming & Windows Emulation Boost (NTSYNC)
-- **Upstream Linux 6.14 NTSYNC Driver:**
-  - Backported `/dev/ntsync` for Wine, Proton, Winlator, and Mobox.
-  - Moves Windows NT synchronization primitives (`WaitForMultipleObjects`, mutexes, semaphores, events) out of slow userspace IPC (`wineserver`) directly into kernel space.
-  - Vastly improves frame pacing, eliminates lock contention, and boosts FPS in Windows PC titles running on ARM64.
-  - Configured with `0666` permissions and SELinux compatibility for rootless container access.
-
-### 💾 Filesystems, Storage & Media
-- **NTFS3 with LZX & Xpress Compression:**
-  - Paragon NTFS3 driver enabled with `CONFIG_NTFS3_LZX_XPRESS=y` and POSIX ACLs. Plug in Windows NTFS external hard drives or USB SSDs (including compressed volumes) for high-speed read/write access.
-- **In-Kernel Transparent Huge Pages (THP) Enforcer:**
-  - Clamps `transparent_hugepage=madvise` at the kernel level, blocking OEM ROM userspace from disabling huge pages. Delivers higher TLB hit rates for emulators, databases, and heavy workloads.
-
-### ⚡ Debloat & Debug Tax Annihilation
-- **Removed Debug Traps & Zero-Filling:**
-  - Stripped `CONFIG_UBSAN`, `UBSAN_TRAP`, and `UBSAN_BOUNDS`.
-  - Disabled redundant allocation zeroing (`INIT_ON_ALLOC`), saving thousands of redundant `memset(0)` cycles per second.
-  - Pruned debug accounting (`PER_VMA_LOCK_STATS`, `PAGE_OWNER`, `DEBUG_MEMORY_INIT`, `KUNIT`).
-- **Power & Latency Kernel Command Line:**
-  - `workqueue.power_efficient=1` for battery optimization on background queues.
-  - `kfence.sample_interval=0` to eliminate KFENCE watchpoint overhead.
-  - `rcutree.enable_rcu_lazy=1` to batch idle RCU callbacks and conserve power.
-  - `panic_on_oops=0` and `panic=5` for self-healing oops recovery.
-
-### 🔒 Core Root & Hardware Verification
-- **ReSukiSU / BakaSU & SUSFS v2.3.0 Ready:** Full compatibility with modern root solutions and hide features.
-- **100% Stock Hardware Preservation:** All 473 vendor hardware modules load cleanly. WiFi 6E, Bluetooth, GPU, 144Hz display, stylus, cameras, audio, and sensors work out of the box with zero broken features.
-- **Automated Zero-Bootloop Symbol Auditor:** Built into the release pipeline to guarantee complete symbol resolution before flashing.
-
----
-
-## [v1.3.0] - 2026-11-09 — Upstream LTS Sync & Container Runtimes
-
-- **Linux 6.1.183 LTS Upstream Sync:** Full alignment with Google ACK `android14-6.1-lts` with MediaTek Section 6 hardware freezes intact.
-- **DroidSpaces & Container Support:** Enabled `CONFIG_USER_NS`, `CONFIG_CGROUP_DEVICE`, `CONFIG_CGROUP_PIDS`, `CONFIG_NETFILTER_XT_MATCH_ADDRTYPE`, `CONFIG_NETFILTER_XT_TARGET_LOG`, and `CONFIG_NETFILTER_XT_MATCH_RECENT`.
-- **Baseband Guard (BBG) LSM:** In-kernel access protection for radio and NVRAM partitions.
-- **Root Multi-Manager Certificate Support:** KernelSU, ReSukiSU/BakaSU, MKSU, RKSU, SukiSU-Ultra, KoWSU, KernelSU-Next, and Wild KSU.
-- **Standalone GKI Build Infrastructure:** Standalone compilation toolchain with AOSP Clang 17 and IST timestamps.
-
----
-
-## [v1.2.0] - 2026-11-07 — Performance & Initial Tuning
-
-- Initial optimizations for the MediaTek MT6897 platform.
-- Filesystem and network tuning with built-in NTFS3 and CUBIC/BBR TCP congestion controls.
-- Fastbootd flashing pipeline and AVB signing integration.
-
----
-
-## [v1.1.0] - 2026-11-08 — Foundation Release
-
-- Initial public release for Lenovo Idea Tab Pro (TB373FU).
-- Aligned with ACK android14-6.1-lts base.
+GKI `6.1.183` baseline with KMI/CRC verification (`android/kmi_baseline_v1.8.0.*`), `BORE`, `ADIOS`, `MGLRU`, `Re:Kernel`, `Baseband-guard`, `NoMount`, `SUSFS`, `NTSYNC`, `WireGuard`/`AmneziaWG`, and kernel-only AnyKernel3 packaging.

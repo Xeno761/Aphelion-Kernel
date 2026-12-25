@@ -1,140 +1,97 @@
-# Aphelion Kernel Features & Custom Modifications
+# Aphelion Kernel v1.9.0 — Feature Catalog & Status
 
-A comprehensive catalog of modifications, security hardening, container prerequisites, and driver additions implemented in Aphelion Kernel.
+Source of truth: [`arch/arm64/configs/aphelion_defconfig`](../arch/arm64/configs/aphelion_defconfig) and [`scripts/build_aphelion_native.sh`](../scripts/build_aphelion_native.sh).
 
----
+## Status Legend
 
-## 1. Root Solution & Tamper Resistance
-
-### ReSukiSU / BakaSU v4.2.0-rc1
-- **Engine:** Integrated `v35134` (UAPI 4) with multi-manager certificate recognition.
-- **SUSFS v2.3.0 Integration:** Built-in kernel-level inline hooks for hiding mount namespaces, process paths, open redirects, and kernel status (`sus_mount`, `sus_path`, `sus_kstat`, `sus_map`).
-- **Multi-Manager Support:** Recognizes certificates for:
-  - Official KernelSU
-  - ReSukiSU / BakaSU
-  - Magic-KSU / MKSU
-  - RKSU
-  - SukiSU-Ultra
-  - KoWSU
-  - KernelSU-Next `v3.4.0` (pinned hash: `79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7`)
-  - Wild KSU `v3.1.2` (pinned hash: `52d52c546f75448464566da175d72b2c147bc5cb55a10886941da2a20ca2efac`)
-
-### Baseband Guard (BBG) LSM
-- Embedded security module in `CONFIG_LSM` (`baseband_guard`).
-- Restricts direct userspace read/write access to sensitive modem, NVRAM, and radio partitions to protect device baseband integrity.
+| Status | Meaning |
+| :--- | :--- |
+| **Enabled by default** | Present and active out of the box |
+| **Included (selectable)** | Compiled in; switchable via sysfs/procfs |
+| **Optional (off by default)** | Compiled in, inactive until explicitly enabled |
+| **Experimental** | Active on current release candidate; monitor on device |
+| **Stock** | Intentionally left to the vendor `.ko` module |
 
 ---
 
-## 2. Scheduling, UI Responsiveness & 144Hz Latency Optimization
+## 01 — Touch & Interaction (`driver/nt36xxx.c`)
 
-### BORE (Burst-Oriented Response Enhancer) Scheduler v5.4.4
-- Integrated into Android Common Kernel 6.1 LTS via KABI-reserved fields (`ANDROID_KABI_RESERVE` in `sched_entity` and `task_struct`).
-- Dynamically calculates task burstiness and prioritizes interactive UI/compositor threads over compute-intensive batch background tasks.
-- Eliminates touch jitter, swipe lag, and UI stutters under heavy multitasking.
-
-### 144Hz Real-Time Utilization Clamp (`sched_util_clamp_min_rt_default=768`)
-- Android SurfaceFlinger and display rendering threads run as Real-Time (`SCHED_FIFO`/`SCHED_RR`).
-- Default upstream and OEM configuration sets the RT clamp minimum to 0, permitting frequency drops during 144Hz refresh windows (6.94ms per frame).
-- Hard-coded default floor set to 768/1024 (~75% CPU frequency floor) and protected against OEM userspace zeroing.
-- Live hardware telemetry confirms **0.09%** frame jank rate with **5ms** frame latency.
-
-### PELT 4x Frequency Ramp-Up Multiplier
-- Configured `/proc/sys/kernel/sched_pelt_multiplier = 4`, reducing PELT half-life from 32ms to 8ms.
-- Allows the CPU frequency governor to scale to maximum performance frequencies 4x faster upon touch input.
-
-### TEO (Timer Events Oriented) Cpuidle Governor with Util-Awareness
-- Configured as default idle governor with backported Arm utilization awareness (`9ce0f7c4bc`).
-- Prevents CPU cores from dropping into 4.4ms deep-sleep C-states when touch interaction or frame rendering is imminent.
+| Feature | Status | Details / Tunable |
+| :--- | :--- | :--- |
+| Wake diag-mode reset (`TEST_MODE_2 → NORMAL_MODE → HOST_READY`) | Enabled by default | Clears stuck Novatek touch state in `nvt_restore_cmd_func()` |
+| Activity-gated periodic ReK | Enabled by default | Requires real touch activity, 250 ms idle gap, 25 s min interval; zero work when idle/screen-off; palm rejection preserved |
+| Pen-exit refresh | Enabled by default | Schedules `nvt_rek_schedule(250)` after stylus lift |
+| Bounded awake-error contact/pen release | Enabled by default | Releases contacts/pen after 3 consecutive awake `XFER_ERROR` frames |
+| RT IRQ + RT SPI message pump | Enabled by default | `irq/56-NVT-ts` and `spi2` pump at `RT prio 50` |
+| `/proc/nvt_health` diagnostics | Enabled by default | Read-only error/lock/frame telemetry |
+| `CHECK_PEN_DATA_CHECKSUM` | Optional (off by default) | Left `0` until firmware byte 79 is validated |
 
 ---
 
-## 3. Memory Subsystem Modernization & Compression
+## 02 — Native MediaTek MT6897 Integration
 
-### Built-in Monolithic ZRAM & zsmalloc
-- Converted `CONFIG_ZRAM` and `CONFIG_ZSMALLOC` from loadable kernel modules into built-in monolithic drivers in `vmlinux`.
-- Ensures instantaneous swap availability at early boot without module loader overhead.
+23 embedded native modules (built against stock ABI/kCFI):
+`cpufreq_sugov_ext`, `cpufreq_bouncing`, `cpuqos_v3`, `load_track`, `uload_ind`, `extend_reclaim`, `scheduler`, `lenovohyperSched`, `mtk_core_ctl`, `powerhal_cpu_ctrl`, `mtk_perf_common`, `touch_boost`, `mtk_cm_mgr`, `mtk_cm_mgr_mt6897`, `mtk_qos`, `mtk_gpu_hal`, `mtk_gpu_qos`, `ged`, `mali_kbase_mt6897_r44`, `mtk_fpsgo`, `fpsgo`, `frs`, `nt36532`.
 
-### Dual-Tier Multi-Stream Recompression (LZ4 + ZSTD)
-- Backported upstream 11-patch series (Sergey Senozhatsky & Alexey Romanov).
-- **Tier 1 (Fast Compression):** Real-time write stream defaults to **LZ4** for instantaneous compression with zero UI delay.
-- **Tier 2 (High-Density Recompression):** Cold idle memory is compacted into **ZSTD**, freeing up to 40% additional physical RAM.
-- **Dynamic Sysfs Control:** Fully exposes `recomp_algorithm` and `recompress` sysfs interfaces for runtime memory recompression.
-
-### In-Kernel Transparent Huge Pages (THP) Enforcer
-- Intercepts userspace writes of `"never"` to `/sys/kernel/mm/transparent_hugepage/enabled` and locks policy to `madvise`.
-- Guarantees 2MB huge-page allocation for memory-intensive applications and emulators.
-
----
-
-## 4. Kernel Security & Exploit Mitigation
-
-### 16-Way SLAB Heap Randomization (`CONFIG_RANDOM_KMALLOC_CACHES=y`)
-- Backported from Linux 6.6 (Gong Ruiqi, Xiu Jianfeng, Kees Cook).
-- Mitigates Use-After-Free (UAF) and heap-spraying exploits by creating 16 randomized slab caches per size class.
-- Cache selection is dynamically calculated using a cryptographic hash: `caller ^ random_kmalloc_seed`.
-- Strict KMI preservation ensures 100% binary compatibility with precompiled stock vendor modules.
+| Feature | Status | Details / Tunable |
+| :--- | :--- | :--- |
+| `mali_kbase_mt6897_r44` release build | Enabled by default | `CONFIG_MALI_DEBUG := n`; trimmed `MEMORY_DEBUG`, `DIAGNOSIS_MODE`, `POWER_TRANSITION_TIMEOUT_DEBUG`, `GPU_FREQUENCY_TRACE` |
+| `CONFIG_MALI_MTK_ADAPTIVE_POWER_POLICY` | Enabled by default | Adapts CSF MCU power-off timing to frame cadence |
+| `CONFIG_MALI_MTK_GLB_PWROFF_TIMEOUT` | Enabled by default | Uses platform DTS timeout instead of hardcoded 800 µs |
+| `CONFIG_MALI_MTK_GPU_DVFS_ASYNC` | Experimental | Async top/stack GPU OPP scaling counters |
+| `powerhal_cpu_ctrl` QoS + edge-triggered ADPF | Enabled by default | `/proc/perfmgr_aphelion/cpu_ctrl/perfserv_freq` (all 3 clusters) |
+| `/proc/fpsgo_aphelion` | Enabled by default | Read-only render slot / EMA quota telemetry |
+| `aphelion_profile` notifier chain | Enabled by default | `/sys/kernel/aphelion_profile/mode` tunes PELT, `sugov_ext` margins, `ged` DCS & DVFS margin, `mali` autosuspend, `core_ctl` offline throttle, `compaction_proactiveness`, `zram_recomp_immediate`, `vfs_cache_pressure`, `vmstat_interval`, and `dirty_writeback_interval` |
+| `cpufreq_bouncing` anti-bounce hold | Optional (off by default) | Bounded down-rate hold window (`enable=0`) |
+| `touch_boost` | Optional (off by default) | `boost_opp_cluster_*=-1` default; runtime tunable under `/proc/touch_boost/` |
+| `task_turbo.ko` / `mtk_gpufreq_wrapper.ko` | Stock | Intentionally kept stock for stability and GPUEB SRAM safety |
 
 ---
 
-## 5. PC Gaming & Windows NT Emulation (NTSYNC)
+## 03 — Memory, ZRAM & Compression
 
-### Upstream Linux 6.14 NTSYNC Driver
-- Dedicated synchronization driver (`/dev/ntsync`) backported for Wine, Proton, Winlator, and Mobox.
-- Replaces high-overhead userspace `wineserver` IPC synchronization for Windows NT primitives (`WaitForMultipleObjects`, mutexes, semaphores, events) with kernel-space mutexes.
-- Improves frame pacing and delivers substantial FPS gains in emulated Windows games on ARM64.
-- World-accessible permissions (`0666`) and SELinux integration for containerized and non-root userspace.
-
----
-
-## 6. Container & Userspace Support (DroidSpaces)
-
-### Core Prerequisites
-- **System V IPC (`CONFIG_SYSVIPC=y`):** Shared memory (`shm`), semaphores (`sem`), and message queues (`msg`).
-- **KMI-Safe Struct Task Overlay:** Task-specific IPC state is mapped into `ANDROID_KABI_RESERVE` inside `struct task_struct`, preventing any struct displacement.
-- **Namespaces:** IPC namespaces (`CONFIG_IPC_NS=y`), PID namespaces (`CONFIG_PID_NS=y`), and User namespaces (`CONFIG_USER_NS=y`).
-- **Container Cgroups:** `CONFIG_CGROUP_DEVICE=y` and `CONFIG_CGROUP_PIDS=y`.
-- **Virtual Network Devices:** MACVLAN (`CONFIG_MACVLAN=y`) and veth (`CONFIG_VETH=y`) for isolated container networking.
-- **devtmpfs:** Enabled (`CONFIG_DEVTMPFS=y`) without Android automount.
+| Feature | Status | Details / Tunable |
+| :--- | :--- | :--- |
+| `CONFIG_ARM64_CONTPTE` (64 KB ContPTE) | Enabled by default | Includes `CVE-2026-99875` and `CVE-2026-43486` fixes |
+| `CONFIG_LRU_GEN` (MGLRU) | Enabled by default | Multi-generational LRU |
+| `le9uo` working-set protection | Enabled by default | `/proc/sys/vm/{workingset_protection=1, anon_min_ratio=15, clean_low_ratio=10, clean_min_ratio=3}` with OOM/boot guards |
+| `kcompressd` async ZRAM offload | Enabled by default | `/proc/sys/vm/kcompressd` (default `24`, range `0..256`); no `pglist_data` change |
+| `kshrink_slabd` async global slab reclaim | Enabled by default | Pinned off Prime core (`cpu 7`) |
+| `ZRAM-IR` v1.4 immediate recompression | Enabled by default | `/proc/sys/vm/zram_recomp_immediate` (default `1`, range `0..3`) |
+| `LZ4KD` (`CONFIG_CRYPTO_LZ4KD=y`) | Enabled by default | `CONFIG_ZRAM_DEF_COMP="lz4kd"` (if ROM init does not override) |
+| `LZ4KDR` v1.5 (`CONFIG_CRYPTO_LZ4KDR=y`) | Included (selectable) | Uses `kmalloc(2048)` hash table |
+| `lz4armv8.S` NEON acceleration | Enabled by default | OnePlus 6.1.118 implementation, CFI-safe, `may_use_simd()` guarded |
+| `lib/zstd 1.5.7` | Enabled by default | Upgraded from 1.4.10 (Linux v6.15), `-O3` |
+| `KSM` `smart_scan` | Enabled by default | `/sys/kernel/mm/ksm/smart_scan` (`1`), exponential backoff |
+| Watermarks / compaction | Enabled by default | `watermark_boost_factor=0`, `watermark_scale_factor=40` (ROM may adjust), `compaction_proactiveness=0` |
 
 ---
 
-## 7. Filesystems & Storage
+## 04 — Storage, Scheduler, Power & Networking
 
-- **NTFS3 with LZX & Xpress (`CONFIG_NTFS3_FS=y`):** Native Paragon NTFS driver with `CONFIG_NTFS3_LZX_XPRESS=y` and POSIX ACLs. Supports compressed Windows filesystems and full read/write speeds over USB 3.0.
-- **tmpfs Extended Attributes & ACLs:** `CONFIG_TMPFS_XATTR=y` and `CONFIG_TMPFS_POSIX_ACL=y` enabled for POSIX-compliant userspace tools.
-- **Retained Stock Filesystems:** EROFS, F2FS, Ext4, and exFAT remain enabled with standard OEM performance parameters.
-
----
-
-## 8. Networking & Traffic Control
-
-- **IPv6 NAT & Masquerade:** `CONFIG_IP6_NF_NAT=y` and `CONFIG_IP6_NF_TARGET_MASQUERADE=y`.
-- **nftables Subsystem:** Full support for IPv4/IPv6/inet tables, connection tracking (`NFT_CT`), NAT (`NFT_NAT`, `NFT_MASQ`, `NFT_REDIR`), packet limiters, and rejection targets.
-- **Docker NAT & Matchers:** `CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y`, `CONFIG_NETFILTER_XT_TARGET_LOG=y`, `CONFIG_NETFILTER_XT_MATCH_RECENT=y`.
-- **IPSet Support:** `CONFIG_IP_SET=y` with `hash:ip`, `hash:net`, and `xt_set` matchers.
-- **TCP Congestion Control:**
-  - Default: **CUBIC** (`CONFIG_DEFAULT_CUBIC=y`).
-  - Option: **BBRv1** (`CONFIG_TCP_CONG_BBR=y`) built-in and selectable.
-  - Queue Management: **CAKE** (`CONFIG_NET_SCH_CAKE=y`).
+| Feature | Status | Details / Tunable |
+| :--- | :--- | :--- |
+| `F2FS` `critical_task_priority` | Enabled by default | `/sys/fs/f2fs/<disk>/critical_task_priority` (`CAP_SYS_NICE`, `[100, 139]`, `s_umount`-protected) |
+| UFS power & WriteBooster | Enabled by default | `clk_gating.delay_ms=20`, `wb_flush_threshold=40%` |
+| `EROFS` global buffer resize fix | Enabled by default | Backported fix |
+| `BORE 5.1.0` + 144 Hz CFS granularity | Enabled by default | `latency=4ms`, `min_gran=0.5ms`, `wakeup_gran=0.5ms`, `migration_cost=0.3ms`, `CACHE_HOT_BUDDY=false` |
+| `CONFIG_SUSPEND_SKIP_SYNC=y` | Enabled by default | Reversible via `/sys/power/sync_on_suspend` |
+| RCU Boeffla wakelock blocker | Optional (off by default) | `/sys/class/misc/boeffla_wakelock_blocker/wakelock_blocker` |
+| `RCU_LAZY` + shrink underflow fix | Enabled by default | `rcutree.enable_rcu_lazy=1` |
+| ARM64 Crypto CE | Enabled by default | `AES_ARM64_CE_CCM`, `SHA1_ARM64_CE`, `SHA3_ARM64`, `NHPOLY1305_NEON` |
+| `BBRv3` + `HTCP` + `DCTCP` | Enabled by default | `CONFIG_DEFAULT_TCP_CONG="bbr"`, `TFO=3`, `tcp_mtu_probing=1` |
+| `BBRv3` `TCP_PLB` | Optional (off by default) | `/sys/module/tcp_bbr/parameters/plb_enabled` (`0`), uses `tcp_sock::android_kabi_reserved1` |
+| `kasan=off` runtime guard | Enabled by default | `CONFIG_KASAN=y` / `CONFIG_KASAN_HW_TAGS=y` retained for GKI struct ABI parity |
 
 ---
 
-## 9. Controller Feedback & Input
+## 05 — Root, Containers & System Extras
 
-- **Xbox Gamepads:** Full rumble and LED status support via `CONFIG_JOYSTICK_XPAD_FF=y` and `CONFIG_JOYSTICK_XPAD_LEDS=y`.
-- **Nintendo Controllers:** Force feedback enabled (`CONFIG_NINTENDO_FF=y`).
-- **Logitech Gamepads:** Rumble and wheel feedback enabled (`CONFIG_LOGITECH_FF=y`, `CONFIG_LOGIRUMBLEPAD2_FF=y`, etc.).
-- **PlayStation / Sony:** Stock DualShock / DualSense driver capabilities retained.
-
----
-
-## 10. Latency Optimization & Debug Tax Elimination
-
-- **Stripped Debug Overheads:** `CONFIG_UBSAN`, `UBSAN_TRAP`, `UBSAN_BOUNDS`, `PER_VMA_LOCK_STATS`, `PAGE_OWNER`, `DEBUG_MEMORY_INIT`, `KUNIT`.
-- **Allocation Efficiency:** Disabled `INIT_ON_ALLOC` memory zero-sweeping.
-- **Optimized Kernel Command-Line Parameters:**
-  - `workqueue.power_efficient=1`
-  - `kfence.sample_interval=0`
-  - `rcutree.enable_rcu_lazy=1`
-  - `panic_on_oops=0`
-  - `panic=5`
+| Feature | Status | Details / How to Use |
+| :--- | :--- | :--- |
+| `Re:Kernel` (`CONFIG_REKERNEL=y`) | Enabled by default | Watches `cgroup` freezer, Binder, signal, and netfilter events and notifies a compatible userspace tombstone/freezer daemon over Generic Netlink so frozen background apps are briefly woken instead of killed or hanging. Stays passive until a userspace client attaches. Upstream: [Sakion-Team/Re-Kernel](https://github.com/Sakion-Team/Re-Kernel) |
+| `NoMount` (`CONFIG_NOMOUNT=y`) | Enabled by default | In-tree mountless path redirection support |
+| `Baseband-guard` (`CONFIG_BBG=y`) | Enabled by default | Vendored in-tree (`Baseband-guard/`) |
+| `KernelSU` + `SUSFS` (`CONFIG_KSU=y`) | Enabled by default | Multi-manager KernelSU compatibility with SUSFS |
+| `WireGuard` / `AmneziaWG` | Enabled (`=y` / `=m`) | Built-in `WireGuard` and loadable `AmneziaWG` module |
+| Container / DroidSpaces support | Enabled by default | `CGROUPS`, `NAMESPACES` (`UTS`/`IPC`/`USER`/`PID`/`NET`), `SECCOMP`, `OVERLAY_FS`, `BINFMT_MISC` |
